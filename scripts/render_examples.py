@@ -39,6 +39,7 @@ def main() -> None:
     n0 = int(round(args.t0 * fs))
 
     methods = list(FREEZERS) if args.method == "all" else [args.method]
+    results = {}
     for name in methods:
         freezer = FREEZERS[name](x, fs, args.t0, seed=args.seed)
         y, (start, end) = render_pause_demo(x, fs, args.t0, freezer, hold_s=args.hold, fade_ms=args.fade_ms)
@@ -46,13 +47,16 @@ def main() -> None:
         diff_db = 10 * np.log10((np.mean(y[start:end] ** 2) + 1e-20) / (np.mean(ref**2) + 1e-20))
         lo = 0 if args.pre is None else max(0, n0 - int(args.pre * fs))
         hi = len(y) if args.post is None else min(len(y), end + (start - n0) + int(args.post * fs))
-        y = y[lo:hi]
-        peak = float(np.max(np.abs(y)))
-        if peak > 1.0:
-            print(f"[warn] {name} peak {peak:.2f} > 1, scaled down")
-            y = y / peak
+        results[name] = (y[lo:hi], diff_db)
+
+    # 各方法用同一個倍率，並排比較時音量才一致
+    peak = max(float(np.max(np.abs(y))) for y, _ in results.values())
+    scale = 1.0 / peak if peak > 1.0 else 1.0
+    if scale < 1.0:
+        print(f"[warn] peak {peak:.2f} > 1, all methods scaled by {20 * np.log10(scale):+.1f} dB")
+    for name, (y, diff_db) in results.items():
         out = args.out / f"{args.name or args.wav.stem}_t{args.t0:g}_{name}.wav"
-        sf.write(out, y, fs, subtype="PCM_16")
+        sf.write(out, y * scale, fs, subtype="PCM_16")
         print(f"{out.name} | {len(y) / fs:.1f}s | freeze level vs pre-pause {diff_db:+.1f} dB")
 
 

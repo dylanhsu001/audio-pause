@@ -27,17 +27,19 @@ def render_pause_demo(
     freezer: Freezer,
     hold_s: float = 5.0,
     fade_ms: float = 30.0,
-    fade: str = "equal_power",
+    fade: str | None = None,
 ) -> tuple[np.ndarray, tuple[int, int]]:
     """原音播到 t0 → 凍結 hold_s 秒 → 從 t0 恢復播放。
 
     暫停時原音在 t0 之後的 fade_ms 內淡出、凍結淡入；恢復時凍結淡出、原音從 t0 淡入。
+    暫停的 crossfade 預設用 freezer.pause_fade；恢復時兩段已經不相干，一律用 equal_power。
     回傳 (輸出訊號, (凍結段起點, 凍結段終點))，凍結段不含兩端的 crossfade。
     """
     n0 = int(round(t0 * fs))
     n_fade = max(1, int(round(fade_ms * 1e-3 * fs)))
     n_hold = int(round(hold_s * fs))
-    fade_in, fade_out = fade_curves(n_fade, fade)
+    in_a, out_a = fade_curves(n_fade, fade or freezer.pause_fade)
+    in_b, out_b = fade_curves(n_fade, "equal_power")
 
     tail = np.zeros(n_fade)  # 原音在 t0 之後的一小段，兩次 crossfade 都用它
     avail = x[n0 : n0 + n_fade]
@@ -47,9 +49,9 @@ def render_pause_demo(
     y = np.concatenate(
         [
             x[:n0],
-            tail * fade_out + frozen[:n_fade] * fade_in,
+            tail * out_a + frozen[:n_fade] * in_a,
             frozen[n_fade : n_fade + n_hold],
-            frozen[n_fade + n_hold :] * fade_out + tail * fade_in,
+            frozen[n_fade + n_hold :] * out_b + tail * in_b,
             x[n0 + n_fade :],
         ]
     )

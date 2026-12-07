@@ -38,6 +38,8 @@ class Freezer:
     """
 
     name = "base"
+    # 進入凍結時建議的 crossfade：輸出和原音相位接得上用 linear，不相干用 equal_power
+    pause_fade = "equal_power"
 
     def __init__(self, x: np.ndarray, fs: int, t0: float, **params):
         if x.ndim != 1:
@@ -54,37 +56,23 @@ class Freezer:
         raise NotImplementedError
 
 
-class RandomPhaseFreezer(Freezer):
-    """Baseline A：t0 前一個 frame 的 magnitude，每個合成 frame 配新的隨機相位（Paulstretch 式）。
+class _FrameFreezer(Freezer):
+    """一次合成一個 frame、用 overlap-add 串起來的 Freezer。子類別實作 _next_frame。"""
 
-    只看 t0 之前的樣本。增益依窗函數算出，讓凍結段的功率等於 t0 附近的功率：
-    隨機相位的 frame 彼此不相干，疊加的是功率而不是振幅。
-    """
-
-    name = "random_phase"
-
-    def __init__(self, x, fs, t0, n_fft: int = 4096, overlap: int = 4, seed=None, **params):
-        super().__init__(x, fs, t0, **params)
+    def _start(self, n_fft: int, overlap: int) -> None:
         self.n_fft = n_fft
+        self.overlap = overlap
         self.hop = n_fft // overlap
         self.window = hann(n_fft)
-        frame = frame_before(x, int(round(t0 * fs)), n_fft)
-        self.mag = np.abs(np.fft.rfft(frame * self.window))
-        w2 = self.window**2
-        # 分析窗讓 frame 功率變成 mean(w^2) 倍；合成窗不相干疊加再乘 sum(w^2)/hop 倍
-        self.gain = 1.0 / np.sqrt(w2.mean() * w2.sum() / self.hop)
-        self._rng = np.random.default_rng(seed)
-        self._ola = OverlapAdder(n_fft, self.hop)
+
+    def _reset(self) -> None:
+        self._ola = OverlapAdder(self.n_fft, self.hop)
         self._fifo = np.zeros(0)
-        for _ in range(overlap - 1):  # 預熱，讓第一個輸出樣本就有完整的重疊
+        for _ in range(self.overlap - 1):  # 預熱，讓第一個輸出樣本就有完整的重疊
             self._ola.push(self._next_frame())
 
     def _next_frame(self) -> np.ndarray:
-        phase = self._rng.uniform(0.0, 2.0 * np.pi, len(self.mag))
-        phase[0] = 0.0
-        phase[-1] = 0.0
-        y = np.fft.irfft(self.mag * np.exp(1j * phase), n=self.n_fft)
-        return y * self.window * self.gain
+        raise NotImplementedError
 
     def render(self, n_samples: int) -> np.ndarray:
         chunks = [self._fifo]
@@ -98,4 +86,101 @@ class RandomPhaseFreezer(Freezer):
         return buf[:n_samples]
 
 
-FREEZERS = {cls.name: cls for cls in (RandomPhaseFreezer,)}
+class RandomPhaseFreezer(_FrameFreezer):
+    """Baseline A：t0 前一個 frame 的 magnitude，每個合成 frame 配新的隨機相位（Paulstretch 式）。
+
+    只看 t0 之前的樣本。增益依窗函數算出，讓凍結段的功率等於 t0 附近的功率：
+    隨機相位的 frame 彼此不相干，疊加的是功率而不是振幅。
+    """
+
+    name = "random_phase"
+    pause_fade = "equal_power"
+
+    def __init__(self, x, fs, t0, n_fft: int = 4096, overlap: int = 4, seed=None, **params):
+        super().__init__(x, fs, t0, **params)
+        self._start(n_fft, overlap)
+        frame = frame_before(x, int(round(t0 * fs)), n_fft)
+        self.mag = np.abs(np.fft.rfft(frame * self.window))
+        w2 = self.window**2
+        # 分析窗讓 frame 功率變成 mean(w^2) 倍；合成窗不相干疊加再乘 sum(w^2)/hop 倍
+        self.gain = 1.0 / np.sqrt(w2.mean() * w2.sum() / self.hop)
+        self._rng = np.random.default_rng(seed)
+        self._reset()
+
+    def _next_frame(self) -> np.ndarray:
+        phase = self._rng.uniform(0.0, 2.0 * np.pi, len(self.mag))
+        phase[0] = 0.0
+        phase[-1] = 0.0
+        y = np.fft.irfft(self.mag * np.exp(1j * phase), n=self.n_fft)
+        return y * self.window * self.gain
+
+
+def peak_owner(mag: np.ndarray) -> np.ndarray:
+    """identity phase locking 用：回傳每個 bin 所屬的峰值 bin。
+
+    峰值是比左右各兩個 bin 都大的 bin；兩個峰之間以中點為界（Laroche & Dolson 1999）。
+    沒有峰值時每個 bin 屬於自己。
+    """
+    m = mag
+    is_peak = np.zeros(len(m), dtype=bool)
+    is_peak[2:-2] = (m[2:-2] > m[1:-3]) & (m[2:-2] > m[:-4]) & (m[2:-2] >= m[3:-1]) & (m[2:-2] >= m[4:])
+    peaks = np.flatnonzero(is_peak)
+    if len(peaks) == 0:
+        return np.arange(len(m))
+    bounds = (peaks[:-1] + peaks[1:] + 1) // 2
+    return peaks[np.searchsorted(bounds, np.arange(len(m)), side="right")]
+
+
+class PhaseVocoderFreezer(_FrameFreezer):
+    """Baseline B：magnitude 固定，每個 bin 的相位依瞬時頻率持續前進。
+
+    瞬時頻率由 t0 前相隔一個 hop 的兩個 frame 的相位差估計。
+    phase_lock=True 時做 identity phase locking：峰值附近的 bin 跟著峰值一起轉，
+    保住主瓣內的相位關係。
+    輸出的相位從 t0 接續下去，所以進入凍結用 linear crossfade。
+    match_rms=True 時把音量校正到和 t0 前一個 frame 相同（雜訊成分各 bin 各自轉，音量會偏低）。
+    """
+
+    name = "phase_vocoder"
+    pause_fade = "linear"
+
+    def __init__(
+        self, x, fs, t0, n_fft: int = 4096, overlap: int = 4, phase_lock: bool = True, match_rms: bool = True, seed=None, **params
+    ):
+        super().__init__(x, fs, t0, **params)
+        self._start(n_fft, overlap)
+        n0 = int(round(t0 * fs))
+        w = self.window
+        X1 = np.fft.rfft(frame_before(x, n0, n_fft) * w)
+        X0 = np.fft.rfft(frame_before(x, n0 - self.hop, n_fft) * w)
+        omega_bin = 2.0 * np.pi * np.arange(len(X1)) / n_fft
+        dphi = np.angle(X1) - np.angle(X0) - omega_bin * self.hop
+        dphi = (dphi + np.pi) % (2.0 * np.pi) - np.pi
+        omega = omega_bin + dphi / self.hop  # 瞬時頻率（rad/sample）
+        if phase_lock:
+            omega = omega[peak_owner(np.abs(X1))]
+        self._X = X1
+        self._rot = omega * self.hop  # 每個 frame 各 bin 要多轉的角度
+        self.gain = self.hop / np.sum(w**2)  # 相干疊加時 sum(w^2)/hop 倍
+        self._reset()
+        if match_rms:
+            target = np.sum(np.abs(frame_before(x, n0, n_fft) * w) ** 2) / np.sum(w**2)
+            probe = self.render(32 * self.hop)
+            got = np.mean(probe**2)
+            if got > 0.0 and target > 0.0:
+                self.gain *= np.sqrt(target / got)
+            self._reset()
+
+    def _reset(self) -> None:
+        # frame 0 就是分析 frame（結束在 t0）。從 1 開始數，預熱丟掉 overlap-1 個 hop 之後，
+        # 第一個輸出樣本剛好接在 t0 的相位上。
+        self._m = 1
+        super()._reset()
+
+    def _next_frame(self) -> np.ndarray:
+        Y = self._X * np.exp(1j * self._m * self._rot)
+        self._m += 1
+        return np.fft.irfft(Y, n=self.n_fft) * self.window * self.gain
+
+
+FREEZERS = {cls.name: cls for cls in (RandomPhaseFreezer, PhaseVocoderFreezer)}
