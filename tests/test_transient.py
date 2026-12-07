@@ -85,6 +85,28 @@ def test_fewer_frames_keeps_analysis_at_t0():
     assert {int(round(v)) for v in f.state.sine_freqs} >= {440, 880}
 
 
+def test_split_keeps_the_new_note_but_not_the_burst():
+    """爆點同時進來一個新的音（660 Hz）：back 會漏掉它，split 留下它，而且兩者都不把爆點的雜訊凍住。"""
+    x = with_burst(T0 - 0.06, level=0.2)
+    n_on = N0 - int(0.06 * FS)
+    t = np.arange(len(x) - n_on) / FS
+    x[n_on:] += 0.3 * np.sin(2 * np.pi * 660 * t)
+    kw = dict(seed=0, drift_cents=0.0, am_db=0.0)
+    plain = SineNoiseFreezer(x, FS, T0, **kw)
+    back = SineNoiseFreezer(x, FS, T0, transient="back", **kw)
+    split = SineNoiseFreezer(x, FS, T0, transient="split", **kw)
+
+    def has(f, hz):
+        return len(f.state.sine_freqs) > 0 and np.min(np.abs(f.state.sine_freqs - hz)) < 5.0
+
+    assert back.steady.moved and split.steady.moved
+    assert has(back, 440) and not has(back, 660)
+    assert has(split, 440) and has(split, 660)
+    np.testing.assert_array_equal(split.state.noise_env, back.state.noise_env)
+    noise_db = lambda f: 10 * np.log10(np.mean(f.state.noise_env**2))  # noqa: E731
+    assert noise_db(plain) - noise_db(split) > 3.0
+
+
 @pytest.mark.parametrize("cls,kw", [(PhaseVocoderFreezer, {}), (SineNoiseFreezer, {"drift_cents": 0.0, "am_db": 0.0, "noise_gain": 0.0})])
 def test_phase_still_lands_on_t0_when_moved(cls, kw):
     """分析點被移到爆點之前，凍結的正弦仍然要接在 t0 的相位上。"""

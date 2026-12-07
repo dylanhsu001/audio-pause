@@ -249,14 +249,22 @@ class SineNoiseFreezer(_FrameFreezer):
         drift_cents: float = 2.0,
         am_db: float = 1.0,
         mod_rate_hz: float = 3.0,
-        transient: bool = False,
+        transient: bool | str = False,
         n_frames: int = 6,
         seed=None,
         **sine_params,
     ):
         super().__init__(x, fs, t0)
-        n_a, nf = self._analysis_point(transient, n_fft, n_fft // 4, n_frames, 2)
+        # transient：False 不處理；True 或 "back" 整個分析避開 onset；
+        # "split" 只有 S+N 做得到：onset 緊貼 t0 時，正弦仍取 t0 那一刻（保留跟著 onset 進來的新音符），
+        # 雜訊包絡取 onset 之前的穩態（不把鼓、爆破音的寬頻能量凍住）。
+        n_a, nf = self._analysis_point(bool(transient), n_fft, n_fft // 4, n_frames, 2)
         self.state = analyze(x, fs, n_a / fs, n_fft=n_fft, n_syn=n_syn, n_frames=nf, **sine_params)
+        if transient == "split" and self.steady.moved:
+            now = analyze(x, fs, t0, n_fft=n_fft, n_syn=n_syn, n_frames=2, **sine_params)
+            now.noise_env = self.state.noise_env
+            self.state = now
+            n_a = int(round(t0 * fs))
         # 分析點比 t0 早時，把相位外推到 t0，進入凍結時仍接得上
         lead = (int(round(t0 * fs)) - n_a) / fs
         self.state.sine_phases = np.mod(self.state.sine_phases + 2.0 * np.pi * self.state.sine_freqs * lead, 2.0 * np.pi)
