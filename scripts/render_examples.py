@@ -33,9 +33,12 @@ def main() -> None:
     p.add_argument("--post", type=float, help="只保留恢復後幾秒")
     p.add_argument(
         "--transient",
-        choices=["back", "split"],
-        help="暫態處理。back：分析避開 onset（檔名加 _tr）；split：只輸出 S+N，正弦取 t0、雜訊取 onset 之前（加 _split）",
+        choices=["back", "off", "split"],
+        default="back",
+        help="暫態處理。back（預設）：分析避開 onset；off：不處理（檔名加 _raw）；"
+        "split：只輸出 S+N，正弦取 t0、雜訊取 onset 之前（加 _split）",
     )
+    p.add_argument("--focus", type=float, nargs=2, metavar=("LO", "HI"), help="另存一個 S+N 版本，只留這個頻段（Hz），檔名加 _focus")
     p.add_argument("--drift-cents", type=float, help="另存一個 S+N 版本，整體音高漂移改成這個值（cents；預設版本是 2）")
     p.add_argument("--am-db", type=float, help="另存的 S+N 版本的振幅起伏（dB；預設版本是 1）。兩個都給 0 就是完全靜止")
     args = p.parse_args()
@@ -46,11 +49,13 @@ def main() -> None:
     n0 = int(round(args.t0 * fs))
 
     methods = list(FREEZERS) if args.method == "all" else [args.method]
-    common = {"transient": args.transient} if args.transient else {}
-    suffix = {None: "", "back": "_tr", "split": "_split"}[args.transient]
+    common = {"back": {}, "off": {"transient": False}, "split": {"transient": "split"}}[args.transient]
+    suffix = {"back": "", "off": "_raw", "split": "_split"}[args.transient]
     if args.transient == "split":  # 只有 S+N 能分開處理正弦和雜訊
         methods = [m for m in methods if m == "sine_noise"]
     jobs = [(name + suffix, FREEZERS[name], dict(common)) for name in methods]
+    if args.focus and "sine_noise" in methods:
+        jobs.append((f"sine_noise_focus{suffix}", FREEZERS["sine_noise"], {"focus_hz": tuple(args.focus), **common}))
     if (args.drift_cents is not None or args.am_db is not None) and "sine_noise" in methods:
         drift, am = args.drift_cents or 0.0, args.am_db or 0.0
         tag = f"sine_noise_d{drift:g}_a{am:g}{suffix}"

@@ -119,7 +119,7 @@ class RandomPhaseFreezer(_FrameFreezer):
     name = "random_phase"
     pause_fade = "equal_power"
 
-    def __init__(self, x, fs, t0, n_fft: int = 4096, overlap: int = 4, transient: bool = False, seed=None, **params):
+    def __init__(self, x, fs, t0, n_fft: int = 4096, overlap: int = 4, transient: bool = True, seed=None, **params):
         super().__init__(x, fs, t0, **params)
         self._start(n_fft, overlap)
         n_a, _ = self._analysis_point(transient, n_fft, self.hop, 1, 1)
@@ -177,7 +177,7 @@ class PhaseVocoderFreezer(_FrameFreezer):
         overlap: int = 4,
         phase_lock: bool = True,
         match_rms: bool = True,
-        transient: bool = False,
+        transient: bool = True,
         seed=None,
         **params,
     ):
@@ -219,6 +219,13 @@ class PhaseVocoderFreezer(_FrameFreezer):
         return np.fft.irfft(Y, n=self.n_fft) * self.window * self.gain
 
 
+def band_weight(f: np.ndarray, lo: float, hi: float, slope_db: float = 12.0) -> np.ndarray:
+    """頻段內是 1，低於 lo 或高於 hi 每個八度衰減 slope_db 的振幅倍率。"""
+    f = np.maximum(np.asarray(f, dtype=float), 1e-3)
+    octaves = np.maximum(np.log2(lo / f), 0.0) + np.maximum(np.log2(f / hi), 0.0)
+    return 10.0 ** (-slope_db * octaves / 20.0)
+
+
 def analyze(x: np.ndarray, fs: int, t0: float, n_fft: int = 4096, n_syn: int = 2048, **sine_params) -> FreezeState:
     """S+N 分析：t0 之前的穩定正弦＋雜訊包絡。n_fft 是分析窗長，n_syn 是雜訊合成的 frame 長。"""
     n0 = int(round(t0 * fs))
@@ -249,8 +256,10 @@ class SineNoiseFreezer(_FrameFreezer):
         drift_cents: float = 2.0,
         am_db: float = 1.0,
         mod_rate_hz: float = 3.0,
-        transient: bool | str = False,
+        transient: bool | str = "back",
         n_frames: int = 6,
+        focus_hz: tuple[float, float] | None = None,
+        focus_slope_db: float = 12.0,
         seed=None,
         **sine_params,
     ):
@@ -268,6 +277,12 @@ class SineNoiseFreezer(_FrameFreezer):
         # 分析點比 t0 早時，把相位外推到 t0，進入凍結時仍接得上
         lead = (int(round(t0 * fs)) - n_a) / fs
         self.state.sine_phases = np.mod(self.state.sine_phases + 2.0 * np.pi * self.state.sine_freqs * lead, 2.0 * np.pi)
+        # focus_hz=(低, 高)：只留這個頻段，外面每個八度衰減 focus_slope_db。
+        # 試驗用（2026-12-07 聽感回饋：凍結時持續的低頻、高頻雜訊聽起來吵，只留中頻比較舒服）。
+        if focus_hz is not None:
+            s = self.state
+            s.sine_amps = s.sine_amps * band_weight(s.sine_freqs, focus_hz[0], focus_hz[1], focus_slope_db)
+            s.noise_env = s.noise_env * band_weight(np.arange(len(s.noise_env)) * fs / n_syn, focus_hz[0], focus_hz[1], focus_slope_db)
         self.sine_gain = sine_gain
         self.noise_gain = noise_gain
         # 微擾動：整體音高漂移 drift_cents、各 partial 振幅起伏 am_db，都慢於 mod_rate_hz。

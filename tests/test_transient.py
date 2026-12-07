@@ -71,7 +71,7 @@ def test_freeze_excludes_the_burst(cls):
     """停在爆點後 50 ms：不處理會把爆點的雜訊凍住，處理後和沒有爆點時的音量一樣。"""
     x = with_burst(T0 - 0.05)
     clean_db = rms_db(base()[N0 - 4096 : N0])
-    plain = cls(x, FS, T0, seed=0).render(2 * FS)
+    plain = cls(x, FS, T0, seed=0, transient=False).render(2 * FS)
     handled = cls(x, FS, T0, seed=0, transient=True).render(2 * FS)
     assert rms_db(plain) - clean_db > 2.0
     assert abs(rms_db(handled) - clean_db) < 1.0
@@ -92,7 +92,7 @@ def test_split_keeps_the_new_note_but_not_the_burst():
     t = np.arange(len(x) - n_on) / FS
     x[n_on:] += 0.3 * np.sin(2 * np.pi * 660 * t)
     kw = dict(seed=0, drift_cents=0.0, am_db=0.0)
-    plain = SineNoiseFreezer(x, FS, T0, **kw)
+    plain = SineNoiseFreezer(x, FS, T0, transient=False, **kw)
     back = SineNoiseFreezer(x, FS, T0, transient="back", **kw)
     split = SineNoiseFreezer(x, FS, T0, transient="split", **kw)
 
@@ -120,3 +120,22 @@ def test_phase_still_lands_on_t0_when_moved(cls, kw):
     assert f.steady.moved
     y = f.render(int(0.05 * FS))
     assert np.max(np.abs(y - tone[N0 : N0 + len(y)])) < 0.05 * 0.3
+
+
+def test_transient_handling_is_on_by_default():
+    x = with_burst(T0 - 0.05)
+    for cls in (RandomPhaseFreezer, PhaseVocoderFreezer, SineNoiseFreezer):
+        assert cls(x, FS, T0, seed=0).steady.moved
+        assert not cls(x, FS, T0, seed=0, transient=False).steady.moved
+
+
+def test_focus_keeps_only_the_mid_band():
+    from audio_pause.freeze import band_weight
+
+    np.testing.assert_allclose(20 * np.log10(band_weight(np.array([50.0, 200.0, 1000.0, 3000.0, 12000.0]), 200.0, 3000.0)), [-24.0, 0.0, 0.0, 0.0, -24.0], atol=1e-6)
+    x = base() + 0.05 * np.random.default_rng(5).standard_normal(4 * FS)
+    full = SineNoiseFreezer(x, FS, T0, seed=0)
+    mid = SineNoiseFreezer(x, FS, T0, seed=0, focus_hz=(200.0, 3000.0))
+    np.testing.assert_allclose(mid.state.sine_amps, full.state.sine_amps)  # 440、880 Hz 在頻段內，不變
+    k = int(round(12000 * full.state.n_fft / FS))
+    assert abs(20 * np.log10(mid.state.noise_env[k] / full.state.noise_env[k]) + 24.0) < 0.5
