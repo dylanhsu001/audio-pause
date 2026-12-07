@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .noise import envelope_on_grid, noise_psd
+from .sinusoidal import analyze_sines, oscillator_bank
 from .stft import OverlapAdder, frame_before, hann
 
 
@@ -54,6 +56,15 @@ class Freezer:
     def render(self, n_samples: int) -> np.ndarray:
         """產生接下來 n_samples 個樣本，shape (n_samples,)。"""
         raise NotImplementedError
+
+    def render_split(self, n_samples: int) -> tuple[np.ndarray, np.ndarray]:
+        """回傳 (相位接續原音的部分, 和原音不相干的部分)，兩者相加就是 render 的輸出。
+
+        播放器進入凍結時對前者用 linear crossfade、對後者用 equal_power。
+        """
+        y = self.render(n_samples)
+        zeros = np.zeros(n_samples)
+        return (y, zeros) if self.pause_fade == "linear" else (zeros, y)
 
 
 class _FrameFreezer(Freezer):
@@ -183,4 +194,62 @@ class PhaseVocoderFreezer(_FrameFreezer):
         return np.fft.irfft(Y, n=self.n_fft) * self.window * self.gain
 
 
-FREEZERS = {cls.name: cls for cls in (RandomPhaseFreezer, PhaseVocoderFreezer)}
+def analyze(x: np.ndarray, fs: int, t0: float, n_fft: int = 4096, n_syn: int = 2048, **sine_params) -> FreezeState:
+    """S+N 分析：t0 之前的穩定正弦＋雜訊包絡。n_fft 是分析窗長，n_syn 是雜訊合成的 frame 長。"""
+    n0 = int(round(t0 * fs))
+    f, a, ph, spectra, w = analyze_sines(x, fs, n0, n=n_fft, **sine_params)
+    psd = noise_psd(spectra, w, fs, f)
+    return FreezeState(fs=fs, t0=t0, n_fft=n_syn, sine_freqs=f, sine_amps=a, sine_phases=ph, noise_env=envelope_on_grid(psd, n_syn))
+
+
+class SineNoiseFreezer(_FrameFreezer):
+    """Proposed：正弦用振盪器（相位從 t0 接續），雜訊用包絡乘隨機相位。
+
+    sine_gain、noise_gain 是凍結後可以分開調的音量（線性倍率）。
+    """
+
+    name = "sine_noise"
+    pause_fade = "linear"
+
+    def __init__(
+        self,
+        x,
+        fs,
+        t0,
+        n_fft: int = 4096,
+        n_syn: int = 2048,
+        overlap: int = 4,
+        sine_gain: float = 1.0,
+        noise_gain: float = 1.0,
+        seed=None,
+        **sine_params,
+    ):
+        super().__init__(x, fs, t0)
+        self.state = analyze(x, fs, t0, n_fft=n_fft, n_syn=n_syn, **sine_params)
+        self.sine_gain = sine_gain
+        self.noise_gain = noise_gain
+        self._start(n_syn, overlap)
+        # 平的包絡 s 要合成出標準差 s 的雜訊：frame 功率 M^2/N，不相干疊加乘 sum(w^2)/hop
+        self._mag = self.state.noise_env * np.sqrt(n_syn * self.hop / np.sum(self.window**2))
+        self._rng = np.random.default_rng(seed)
+        self._phases = self.state.sine_phases.copy()
+        self._reset()
+
+    def _next_frame(self) -> np.ndarray:
+        phase = self._rng.uniform(0.0, 2.0 * np.pi, len(self._mag))
+        phase[0] = 0.0
+        phase[-1] = 0.0
+        return np.fft.irfft(self._mag * np.exp(1j * phase), n=self.n_fft) * self.window
+
+    def render_split(self, n_samples: int) -> tuple[np.ndarray, np.ndarray]:
+        s = self.state
+        sines, self._phases = oscillator_bank(s.sine_freqs, s.sine_amps, self._phases, n_samples, self.fs)
+        noise = _FrameFreezer.render(self, n_samples)
+        return self.sine_gain * sines, self.noise_gain * noise
+
+    def render(self, n_samples: int) -> np.ndarray:
+        sines, noise = self.render_split(n_samples)
+        return sines + noise
+
+
+FREEZERS = {cls.name: cls for cls in (RandomPhaseFreezer, PhaseVocoderFreezer, SineNoiseFreezer)}

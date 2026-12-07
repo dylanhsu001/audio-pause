@@ -38,18 +38,20 @@ def render_pause_demo(
     n0 = int(round(t0 * fs))
     n_fade = max(1, int(round(fade_ms * 1e-3 * fs)))
     n_hold = int(round(hold_s * fs))
-    in_a, out_a = fade_curves(n_fade, fade or freezer.pause_fade)
+    _, out_a = fade_curves(n_fade, fade or freezer.pause_fade)
+    in_lin, _ = fade_curves(n_fade, "linear")
     in_b, out_b = fade_curves(n_fade, "equal_power")
 
     tail = np.zeros(n_fade)  # 原音在 t0 之後的一小段，兩次 crossfade 都用它
     avail = x[n0 : n0 + n_fade]
     tail[: len(avail)] = avail
 
-    frozen = freezer.render(n_hold + 2 * n_fade)
+    coherent, incoherent = freezer.render_split(n_hold + 2 * n_fade)
+    frozen = coherent + incoherent
     y = np.concatenate(
         [
             x[:n0],
-            tail * out_a + frozen[:n_fade] * in_a,
+            tail * out_a + coherent[:n_fade] * in_lin + incoherent[:n_fade] * in_b,
             frozen[n_fade : n_fade + n_hold],
             frozen[n_fade + n_hold :] * out_b + tail * in_b,
             x[n0 + n_fade :],
