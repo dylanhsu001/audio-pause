@@ -28,23 +28,32 @@ def main() -> None:
     p.add_argument("--fade-ms", type=float, default=30.0)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", type=Path, default=ROOT / "outputs")
+    p.add_argument("--name", help="輸出檔名的開頭，預設用輸入檔名")
+    p.add_argument("--pre", type=float, help="只保留暫停前幾秒（素材是整首歌時用）")
+    p.add_argument("--post", type=float, help="只保留恢復後幾秒")
     args = p.parse_args()
 
     x, fs = sf.read(args.wav, always_2d=True)
     x = x.mean(axis=1)  # 先只做 mono
     args.out.mkdir(parents=True, exist_ok=True)
+    n0 = int(round(args.t0 * fs))
 
     methods = list(FREEZERS) if args.method == "all" else [args.method]
     for name in methods:
         freezer = FREEZERS[name](x, fs, args.t0, seed=args.seed)
-        y, _ = render_pause_demo(x, fs, args.t0, freezer, hold_s=args.hold, fade_ms=args.fade_ms)
+        y, (start, end) = render_pause_demo(x, fs, args.t0, freezer, hold_s=args.hold, fade_ms=args.fade_ms)
+        ref = x[max(0, n0 - 4096) : n0]
+        diff_db = 10 * np.log10((np.mean(y[start:end] ** 2) + 1e-20) / (np.mean(ref**2) + 1e-20))
+        lo = 0 if args.pre is None else max(0, n0 - int(args.pre * fs))
+        hi = len(y) if args.post is None else min(len(y), end + (start - n0) + int(args.post * fs))
+        y = y[lo:hi]
         peak = float(np.max(np.abs(y)))
         if peak > 1.0:
-            print(f"[警告] {name} 峰值 {peak:.2f} 超過 1，整段縮小以免破音")
+            print(f"[warn] {name} peak {peak:.2f} > 1, scaled down")
             y = y / peak
-        out = args.out / f"{args.wav.stem}_t{args.t0:g}_{name}.wav"
+        out = args.out / f"{args.name or args.wav.stem}_t{args.t0:g}_{name}.wav"
         sf.write(out, y, fs, subtype="PCM_16")
-        print(out)
+        print(f"{out.name} | {len(y) / fs:.1f}s | freeze level vs pre-pause {diff_db:+.1f} dB")
 
 
 if __name__ == "__main__":
