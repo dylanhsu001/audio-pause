@@ -250,7 +250,9 @@ def render_sines(
         if am_db and am_lfo is not None:
             u = np.clip(t / am_ramp_s, 0.0, 1.0)
             depth = u * u * (3.0 - 2.0 * u)
-            a = a * 10.0 ** (am_db * depth * am_lfo.value(t) / 20.0)
+            # dB 上對稱的起伏會讓平均功率變大 exp(k^2/2) 倍（k = am_db*ln10/10），振幅先除回來
+            k = am_db * depth * np.log(10.0) / 10.0
+            a = a * 10.0 ** (am_db * depth * am_lfo.value(t) / 20.0) * np.exp(-0.25 * k * k)
         y[s : s + len(t)] = np.sum(a * np.cos(phases0[:, None] + 2.0 * np.pi * freqs[:, None] * warped[None, :]), axis=0)
     return y
 

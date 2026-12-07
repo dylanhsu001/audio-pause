@@ -59,6 +59,9 @@ def test_am_size_and_ramp():
     y = f.render(30 * FS)
     env_db = 20 * np.log10(np.abs(hilbert(y))[FS:-FS] / 0.3)
     assert 0.75 < env_db.std() < 2.25  # 設定 1.5 dB
+    strong = SineNoiseFreezer(x, FS, T0, seed=2, am_db=3.0, noise_gain=0.0).render(30 * FS)
+    for out in (y, strong):  # 起伏不改變平均音量
+        assert abs(10 * np.log10(np.mean(out[FS:] ** 2) / np.mean(x**2))) < 0.4
     assert abs(cents_track(y, f.state.sine_freqs[0]).mean()) < 0.5  # 調幅不動音高
     head = 20 * np.log10(np.abs(hilbert(y[: FS // 2]))[200:400] / 0.3)
     assert np.abs(head).max() < 0.2  # 剛進入凍結時振幅還沒開始起伏
