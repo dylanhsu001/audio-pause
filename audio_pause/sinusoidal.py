@@ -183,6 +183,78 @@ def analyze_sines(
     return f, a, np.mod(phase, 2.0 * np.pi), spectra, w
 
 
+@dataclass
+class Lfo:
+    """幾個隨機頻率、隨機相位的慢速正弦相加，當成平滑的隨機調變訊號（標準差 1）。
+
+    值只和絕對時間有關，所以串流時不管怎麼分段結果都一樣；
+    幾個頻率互不成整數比，實際上聽不出循環。
+    """
+
+    freqs: np.ndarray  # Hz，shape (..., J)
+    phases: np.ndarray  # rad，shape (..., J)
+
+    @classmethod
+    def random(cls, rng: np.random.Generator, shape: tuple[int, ...], rate_hz: float, n: int = 3) -> "Lfo":
+        """頻率在 rate_hz/8 到 rate_hz 之間（對數均勻）。"""
+        return cls(rate_hz * 2.0 ** rng.uniform(-3.0, 0.0, (*shape, n)), rng.uniform(0.0, 2.0 * np.pi, (*shape, n)))
+
+    def _arg(self, t: np.ndarray) -> np.ndarray:
+        return 2.0 * np.pi * self.freqs[..., None] * t + self.phases[..., None]
+
+    def value(self, t: np.ndarray) -> np.ndarray:
+        """t 是秒數陣列 (T,)，回傳 shape (..., T)。"""
+        return np.sqrt(2.0 / self.freqs.shape[-1]) * np.sin(self._arg(t)).sum(axis=-2)
+
+    def integral(self, t: np.ndarray) -> np.ndarray:
+        """value 從 0 積到 t（秒），有解析解。"""
+        terms = (np.cos(self.phases)[..., None] - np.cos(self._arg(t))) / (2.0 * np.pi * self.freqs[..., None])
+        return np.sqrt(2.0 / self.freqs.shape[-1]) * terms.sum(axis=-2)
+
+
+def render_sines(
+    freqs,
+    amps,
+    phases0,
+    n_start: int,
+    n_samples: int,
+    fs: int,
+    drift_cents: float = 0.0,
+    drift_lfo: Lfo | None = None,
+    am_db: float = 0.0,
+    am_lfo: Lfo | None = None,
+    am_ramp_s: float = 0.5,
+    block: int = 2048,
+) -> np.ndarray:
+    """振盪器組，可加微擾動。產生從第 n_start 個樣本（暫停點是 0）開始的 n_samples 個樣本。
+
+    - drift_cents：所有 partial 一起漂移的音高（標準差，cents）。大家乘同一個倍率，諧波比不變。
+    - am_db：每個 partial 各自的振幅起伏（標準差，dB）。
+    兩種擾動在暫停那一刻都是 0，之後約 am_ramp_s 秒內漸漸加到滿，
+    所以進入凍結時頻率、振幅、相位都和原音接得上。
+    兩者都是 0 時就是完全靜止的振盪器。
+    """
+    y = np.zeros(n_samples)
+    if len(freqs) == 0:
+        return y
+    cents_to_ratio = np.log(2.0) / 1200.0
+    for s in range(0, n_samples, block):
+        t = (n_start + s + np.arange(min(block, n_samples - s))) / fs
+        warped = t
+        if drift_cents and drift_lfo is not None:
+            # 漂移量 = lfo(t) - lfo(0)*exp(-t/ramp)：暫停那一刻是 0，之後漸漸變成 lfo。對時間積分有解析解。
+            v0 = drift_lfo.value(np.zeros(1))[..., 0]
+            integral = drift_lfo.integral(t) - v0 * am_ramp_s * (1.0 - np.exp(-t / am_ramp_s))
+            warped = t + cents_to_ratio * drift_cents * integral
+        a = amps[:, None]
+        if am_db and am_lfo is not None:
+            u = np.clip(t / am_ramp_s, 0.0, 1.0)
+            depth = u * u * (3.0 - 2.0 * u)
+            a = a * 10.0 ** (am_db * depth * am_lfo.value(t) / 20.0)
+        y[s : s + len(t)] = np.sum(a * np.cos(phases0[:, None] + 2.0 * np.pi * freqs[:, None] * warped[None, :]), axis=0)
+    return y
+
+
 def oscillator_bank(freqs, amps, phases, n_samples: int, fs: int, block: int = 4096):
     """固定頻率與振幅的振盪器組。回傳 (訊號, 下一個樣本的相位)，相位接續下去就能串流。"""
     y = np.zeros(n_samples)

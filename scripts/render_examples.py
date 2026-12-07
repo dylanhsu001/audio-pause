@@ -31,6 +31,8 @@ def main() -> None:
     p.add_argument("--name", help="輸出檔名的開頭，預設用輸入檔名")
     p.add_argument("--pre", type=float, help="只保留暫停前幾秒（素材是整首歌時用）")
     p.add_argument("--post", type=float, help="只保留恢復後幾秒")
+    p.add_argument("--drift-cents", type=float, default=0.0, help="S+N 微擾動：整體音高漂移的標準差（cents），另存一個檔")
+    p.add_argument("--am-db", type=float, default=0.0, help="S+N 微擾動：各 partial 振幅起伏的標準差（dB）")
     args = p.parse_args()
 
     x, fs = sf.read(args.wav, always_2d=True)
@@ -39,9 +41,13 @@ def main() -> None:
     n0 = int(round(args.t0 * fs))
 
     methods = list(FREEZERS) if args.method == "all" else [args.method]
+    jobs = [(name, FREEZERS[name], {}) for name in methods]
+    if (args.drift_cents or args.am_db) and "sine_noise" in methods:
+        tag = f"sine_noise_d{args.drift_cents:g}_a{args.am_db:g}"
+        jobs.append((tag, FREEZERS["sine_noise"], {"drift_cents": args.drift_cents, "am_db": args.am_db}))
     results = {}
-    for name in methods:
-        freezer = FREEZERS[name](x, fs, args.t0, seed=args.seed)
+    for name, cls, kwargs in jobs:
+        freezer = cls(x, fs, args.t0, seed=args.seed, **kwargs)
         y, (start, end) = render_pause_demo(x, fs, args.t0, freezer, hold_s=args.hold, fade_ms=args.fade_ms)
         ref = x[max(0, n0 - 4096) : n0]
         diff_db = 10 * np.log10((np.mean(y[start:end] ** 2) + 1e-20) / (np.mean(ref**2) + 1e-20))

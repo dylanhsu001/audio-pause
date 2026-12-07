@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .noise import envelope_on_grid, noise_psd
-from .sinusoidal import analyze_sines, oscillator_bank
+from .sinusoidal import Lfo, analyze_sines, render_sines
 from .stft import OverlapAdder, frame_before, hann
 
 
@@ -221,6 +221,9 @@ class SineNoiseFreezer(_FrameFreezer):
         overlap: int = 4,
         sine_gain: float = 1.0,
         noise_gain: float = 1.0,
+        drift_cents: float = 0.0,
+        am_db: float = 0.0,
+        mod_rate_hz: float = 3.0,
         seed=None,
         **sine_params,
     ):
@@ -228,11 +231,17 @@ class SineNoiseFreezer(_FrameFreezer):
         self.state = analyze(x, fs, t0, n_fft=n_fft, n_syn=n_syn, **sine_params)
         self.sine_gain = sine_gain
         self.noise_gain = noise_gain
+        # 微擾動（預設關閉）：整體音高漂移 drift_cents、各 partial 振幅起伏 am_db，都慢於 mod_rate_hz
+        self.drift_cents = drift_cents
+        self.am_db = am_db
+        rng_mod = np.random.default_rng(None if seed is None else [seed, 1])
+        self._drift_lfo = Lfo.random(rng_mod, (), mod_rate_hz)
+        self._am_lfo = Lfo.random(rng_mod, (len(self.state.sine_freqs),), mod_rate_hz)
+        self._n = 0  # 已經產生的樣本數；正弦的相位直接由它算出
         self._start(n_syn, overlap)
         # 平的包絡 s 要合成出標準差 s 的雜訊：frame 功率 M^2/N，不相干疊加乘 sum(w^2)/hop
         self._mag = self.state.noise_env * np.sqrt(n_syn * self.hop / np.sum(self.window**2))
         self._rng = np.random.default_rng(seed)
-        self._phases = self.state.sine_phases.copy()
         self._reset()
 
     def _next_frame(self) -> np.ndarray:
@@ -243,7 +252,19 @@ class SineNoiseFreezer(_FrameFreezer):
 
     def render_split(self, n_samples: int) -> tuple[np.ndarray, np.ndarray]:
         s = self.state
-        sines, self._phases = oscillator_bank(s.sine_freqs, s.sine_amps, self._phases, n_samples, self.fs)
+        sines = render_sines(
+            s.sine_freqs,
+            s.sine_amps,
+            s.sine_phases,
+            self._n,
+            n_samples,
+            self.fs,
+            drift_cents=self.drift_cents,
+            drift_lfo=self._drift_lfo,
+            am_db=self.am_db,
+            am_lfo=self._am_lfo,
+        )
+        self._n += n_samples
         noise = _FrameFreezer.render(self, n_samples)
         return self.sine_gain * sines, self.noise_gain * noise
 
