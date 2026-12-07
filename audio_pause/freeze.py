@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .stft import OverlapAdder, frame_before, hann
+
 
 @dataclass
 class FreezeState:
@@ -50,3 +52,50 @@ class Freezer:
     def render(self, n_samples: int) -> np.ndarray:
         """產生接下來 n_samples 個樣本，shape (n_samples,)。"""
         raise NotImplementedError
+
+
+class RandomPhaseFreezer(Freezer):
+    """Baseline A：t0 前一個 frame 的 magnitude，每個合成 frame 配新的隨機相位（Paulstretch 式）。
+
+    只看 t0 之前的樣本。增益依窗函數算出，讓凍結段的功率等於 t0 附近的功率：
+    隨機相位的 frame 彼此不相干，疊加的是功率而不是振幅。
+    """
+
+    name = "random_phase"
+
+    def __init__(self, x, fs, t0, n_fft: int = 4096, overlap: int = 4, seed=None, **params):
+        super().__init__(x, fs, t0, **params)
+        self.n_fft = n_fft
+        self.hop = n_fft // overlap
+        self.window = hann(n_fft)
+        frame = frame_before(x, int(round(t0 * fs)), n_fft)
+        self.mag = np.abs(np.fft.rfft(frame * self.window))
+        w2 = self.window**2
+        # 分析窗讓 frame 功率變成 mean(w^2) 倍；合成窗不相干疊加再乘 sum(w^2)/hop 倍
+        self.gain = 1.0 / np.sqrt(w2.mean() * w2.sum() / self.hop)
+        self._rng = np.random.default_rng(seed)
+        self._ola = OverlapAdder(n_fft, self.hop)
+        self._fifo = np.zeros(0)
+        for _ in range(overlap - 1):  # 預熱，讓第一個輸出樣本就有完整的重疊
+            self._ola.push(self._next_frame())
+
+    def _next_frame(self) -> np.ndarray:
+        phase = self._rng.uniform(0.0, 2.0 * np.pi, len(self.mag))
+        phase[0] = 0.0
+        phase[-1] = 0.0
+        y = np.fft.irfft(self.mag * np.exp(1j * phase), n=self.n_fft)
+        return y * self.window * self.gain
+
+    def render(self, n_samples: int) -> np.ndarray:
+        chunks = [self._fifo]
+        have = len(self._fifo)
+        while have < n_samples:
+            out = self._ola.push(self._next_frame())
+            chunks.append(out)
+            have += len(out)
+        buf = np.concatenate(chunks)
+        self._fifo = buf[n_samples:]
+        return buf[:n_samples]
+
+
+FREEZERS = {cls.name: cls for cls in (RandomPhaseFreezer,)}

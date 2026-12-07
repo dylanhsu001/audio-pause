@@ -7,6 +7,6 @@ dependencies:
   - scipy
   - matplotlib
   - librosa
-  - python-soundfile
+  - pysoundfile
   - python-sounddevice
   - pytest
