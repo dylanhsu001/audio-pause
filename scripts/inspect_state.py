@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from audio_pause.freeze import analyze  # noqa: E402
+from audio_pause.transient import onset_times, steady_point  # noqa: E402
 
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
@@ -43,6 +44,10 @@ def main() -> None:
     noise = float(np.sum(s.noise_env[1:-1] ** 2) / (len(s.noise_env) - 1))  # 包絡平方對頻率的平均 = 雜訊功率
     db = lambda v: 10 * np.log10(v + 1e-30)  # noqa: E731
     print(f"partials {len(s.sine_freqs)} | pre-pause {db(total):.1f} dB | sines {db(sine):.1f} dB | noise {db(noise):.1f} dB | model-vs-input {db(sine + noise) - db(total):+.1f} dB")
+    on = onset_times(x, fs, max(0.0, args.t0 - 2.0), args.t0)
+    sp = steady_point(x, fs, args.t0, args.n_fft, args.n_fft // 4, 6, min_frames=2)
+    print("onsets in the last 2 s:", ", ".join(f"{t:.3f}" for t in on) or "none")
+    print(f"transient handling would analyse up to {sp.t:.3f} s with {sp.n_frames} frames (moved={sp.moved}, onset={sp.onset})")
     order = np.argsort(s.sine_amps)[::-1][: args.top]
     print("strongest:", ", ".join(f"{s.sine_freqs[i]:.1f} Hz {note_name(s.sine_freqs[i])} {20 * np.log10(s.sine_amps[i]):.0f} dB" for i in order))
 

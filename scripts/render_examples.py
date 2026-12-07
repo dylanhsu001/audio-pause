@@ -31,6 +31,7 @@ def main() -> None:
     p.add_argument("--name", help="輸出檔名的開頭，預設用輸入檔名")
     p.add_argument("--pre", type=float, help="只保留暫停前幾秒（素材是整首歌時用）")
     p.add_argument("--post", type=float, help="只保留恢復後幾秒")
+    p.add_argument("--transient", action="store_true", help="開啟暫態處理（分析避開 onset），檔名加 _tr")
     p.add_argument("--drift-cents", type=float, help="另存一個 S+N 版本，整體音高漂移改成這個值（cents；預設版本是 2）")
     p.add_argument("--am-db", type=float, help="另存的 S+N 版本的振幅起伏（dB；預設版本是 1）。兩個都給 0 就是完全靜止")
     args = p.parse_args()
@@ -41,11 +42,13 @@ def main() -> None:
     n0 = int(round(args.t0 * fs))
 
     methods = list(FREEZERS) if args.method == "all" else [args.method]
-    jobs = [(name, FREEZERS[name], {}) for name in methods]
+    common = {"transient": True} if args.transient else {}
+    suffix = "_tr" if args.transient else ""
+    jobs = [(name + suffix, FREEZERS[name], dict(common)) for name in methods]
     if (args.drift_cents is not None or args.am_db is not None) and "sine_noise" in methods:
         drift, am = args.drift_cents or 0.0, args.am_db or 0.0
-        tag = f"sine_noise_d{drift:g}_a{am:g}"
-        jobs.append((tag, FREEZERS["sine_noise"], {"drift_cents": drift, "am_db": am}))
+        tag = f"sine_noise_d{drift:g}_a{am:g}{suffix}"
+        jobs.append((tag, FREEZERS["sine_noise"], {"drift_cents": drift, "am_db": am, **common}))
     results = {}
     for name, cls, kwargs in jobs:
         freezer = cls(x, fs, args.t0, seed=args.seed, **kwargs)

@@ -15,6 +15,7 @@ import numpy as np
 from .noise import envelope_on_grid, noise_psd
 from .sinusoidal import Lfo, analyze_sines, render_sines
 from .stft import OverlapAdder, frame_before, hann
+from .transient import SteadyPoint, steady_point
 
 
 @dataclass
@@ -52,6 +53,17 @@ class Freezer:
         self.fs = fs
         self.t0 = t0
         self.params = params
+        self.steady = SteadyPoint(t0, 0, None, False)
+
+    def _analysis_point(self, transient: bool, n_fft: int, hop: int, n_frames: int, min_frames: int) -> tuple[int, int]:
+        """回傳 (分析要結束在第幾個樣本, 可以用幾個 frame)。
+
+        transient=True 時避開 onset（見 transient.steady_point）；結果存在 self.steady 供查看。
+        """
+        self.steady = SteadyPoint(self.t0, n_frames, None, False)
+        if transient:
+            self.steady = steady_point(self.x, self.fs, self.t0, n_fft, hop, n_frames, min_frames=min_frames)
+        return int(round(self.steady.t * self.fs)), self.steady.n_frames
 
     def render(self, n_samples: int) -> np.ndarray:
         """產生接下來 n_samples 個樣本，shape (n_samples,)。"""
@@ -107,10 +119,11 @@ class RandomPhaseFreezer(_FrameFreezer):
     name = "random_phase"
     pause_fade = "equal_power"
 
-    def __init__(self, x, fs, t0, n_fft: int = 4096, overlap: int = 4, seed=None, **params):
+    def __init__(self, x, fs, t0, n_fft: int = 4096, overlap: int = 4, transient: bool = False, seed=None, **params):
         super().__init__(x, fs, t0, **params)
         self._start(n_fft, overlap)
-        frame = frame_before(x, int(round(t0 * fs)), n_fft)
+        n_a, _ = self._analysis_point(transient, n_fft, self.hop, 1, 1)
+        frame = frame_before(x, n_a, n_fft)
         self.mag = np.abs(np.fft.rfft(frame * self.window))
         w2 = self.window**2
         # 分析窗讓 frame 功率變成 mean(w^2) 倍；合成窗不相干疊加再乘 sum(w^2)/hop 倍
@@ -156,11 +169,23 @@ class PhaseVocoderFreezer(_FrameFreezer):
     pause_fade = "linear"
 
     def __init__(
-        self, x, fs, t0, n_fft: int = 4096, overlap: int = 4, phase_lock: bool = True, match_rms: bool = True, seed=None, **params
+        self,
+        x,
+        fs,
+        t0,
+        n_fft: int = 4096,
+        overlap: int = 4,
+        phase_lock: bool = True,
+        match_rms: bool = True,
+        transient: bool = False,
+        seed=None,
+        **params,
     ):
         super().__init__(x, fs, t0, **params)
         self._start(n_fft, overlap)
-        n0 = int(round(t0 * fs))
+        n0, _ = self._analysis_point(transient, n_fft, self.hop, 2, 2)  # 分析結束的位置，可能比 t0 早
+        # 分析點往前移時，相位要多轉 (t0 - 分析點) 那段時間，輸出才接得上 t0
+        self._m0 = 1.0 + (int(round(t0 * fs)) - n0) / self.hop
         w = self.window
         X1 = np.fft.rfft(frame_before(x, n0, n_fft) * w)
         X0 = np.fft.rfft(frame_before(x, n0 - self.hop, n_fft) * w)
@@ -183,9 +208,9 @@ class PhaseVocoderFreezer(_FrameFreezer):
             self._reset()
 
     def _reset(self) -> None:
-        # frame 0 就是分析 frame（結束在 t0）。從 1 開始數，預熱丟掉 overlap-1 個 hop 之後，
+        # frame 0 就是分析 frame。分析結束在 t0 時從 1 開始數，預熱丟掉 overlap-1 個 hop 之後，
         # 第一個輸出樣本剛好接在 t0 的相位上。
-        self._m = 1
+        self._m = self._m0
         super()._reset()
 
     def _next_frame(self) -> np.ndarray:
@@ -224,11 +249,17 @@ class SineNoiseFreezer(_FrameFreezer):
         drift_cents: float = 2.0,
         am_db: float = 1.0,
         mod_rate_hz: float = 3.0,
+        transient: bool = False,
+        n_frames: int = 6,
         seed=None,
         **sine_params,
     ):
         super().__init__(x, fs, t0)
-        self.state = analyze(x, fs, t0, n_fft=n_fft, n_syn=n_syn, **sine_params)
+        n_a, nf = self._analysis_point(transient, n_fft, n_fft // 4, n_frames, 2)
+        self.state = analyze(x, fs, n_a / fs, n_fft=n_fft, n_syn=n_syn, n_frames=nf, **sine_params)
+        # 分析點比 t0 早時，把相位外推到 t0，進入凍結時仍接得上
+        lead = (int(round(t0 * fs)) - n_a) / fs
+        self.state.sine_phases = np.mod(self.state.sine_phases + 2.0 * np.pi * self.state.sine_freqs * lead, 2.0 * np.pi)
         self.sine_gain = sine_gain
         self.noise_gain = noise_gain
         # 微擾動：整體音高漂移 drift_cents、各 partial 振幅起伏 am_db，都慢於 mod_rate_hz。
