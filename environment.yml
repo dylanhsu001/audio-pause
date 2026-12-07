@@ -1,0 +1,12 @@
+name: audio-pause
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy
+  - scipy
+  - matplotlib
+  - librosa
+  - python-soundfile
+  - python-sounddevice
+  - pytest

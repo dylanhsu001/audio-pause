@@ -1,0 +1,249 @@
+# Audio Pause — ASAS 2026 期末專題 Project Brief
+
+> 給 Claude Code 的專案說明。請先讀完整份文件再開始；**§11「待決定事項」的問題請在動工前先問我**。
+> 每完成 §9 的一個步驟，請輸出可聽的 wav 給我確認，再進下一步。
+
+---
+
+## 0. 決定與修正（2026-12-07，優先於後面各節）
+
+**§11 的決定**
+- 應用方向：不做「鼓繼續播」的選擇性暫停（那需要對 t0 之後持續做音源分離，S+N 會變配角）。改成**凍結後可操控**：暫停後正弦、雜訊各有獨立的音量與衰減，加整體移調。有餘裕再加音名顯示（方向 B）或保留共振峰的移調彈奏（方向 E）。
+- 分工：程式全部由 Claude Code 實作，使用者與組員負責聽測、驗收與報告。
+- Demo：先做離線 wav 比較，有餘裕再做 `sounddevice` 即時播放器（暫定）。
+- 立體聲：先只做 mono，介面預留聲道軸（暫定）。
+- Proposal：還沒繳或不用繳。
+- 專案位置：`D:\ASAS\audio-pause`。外派許可：DeepSeek、Gemini 都可以；自錄人聲、含姓名學號的報告先去掉或先問。
+
+**和 Gemini 討論後的技術修正（2026-12-06，audio-pause-consult）**
+- 殘差：不用時域相減。改成頻域遮掉峰值主瓣 → 頻軸中值濾波 → 倒頻譜平滑，得到雜訊包絡。
+- 分析窗：正弦分析改用 Blackman-Harris（Hann 旁瓣只有 −31 dB，會抓到假峰），補零 4 倍。主瓣較寬，低音素材 N 用 8192。
+- 微擾動：§6.3 的「頻率 < 1%」太大（約 17 cents）。改成 1–3 cents 的整體漂移（維持諧波比），主要靠各 partial 獨立的調幅（0.5–1.5 dB、慢於 3 Hz）。數值是起始值，用耳朵調。
+- Baseline A：隨機相位重疊相加會掉約 4 dB（Hann 75% overlap），增益用 $\sqrt{\sum w^2}$ 正規化；三法輸出對齊 RMS 再比較。
+- Baseline B：加 identity phase locking，當成公平的強基準。
+- 客觀指標：同窗長的 log-spectral distance 對 A 天生有利，另外用 32k 長窗看頻譜（諧波變寬、雜訊變線譜）。
+- 聽測：並排的 MUSHRA 式評分，加「播到 t0 就停」當脈絡、「單一 frame 循環」當低錨點。
+- 架構：分析結果存成 `FreezeState`（正弦頻率、振幅、相位＋雜訊包絡），分析與合成分開；`render` 有狀態（相位、overlap 尾端）。
+- 過渡：進入凍結時振盪器從 t0 量到的相位起跳；恢復播放用約 30 ms 等功率 crossfade。
+- 報告用圖：母音的 32k 長窗頻譜四宮格（原音、A、B、S+N）。
+- 不做：1x→0x 速度滑桿（方向 D），列為未來工作。
+
+## 1. 課程與繳交資訊
+
+- 課程：Analysis and Synthesis of Audio Signals (ASAS)，清華大學電機系，劉奕汶老師
+- 題目：老師建議題目 Topic 3「Audio Pause」
+- 分組：2–3 人（建議 3 人），不接受個人專題
+- **期末報告：2026/12/23（三）課堂口頭報告**
+- 配分：期末專題佔總成績 20%（口頭報告 10%、書面報告 10%）
+- 撰寫本文件時為 12/6，距離報告約 2.5 週 → 範圍要收斂，先求核心可聽、再加應用
+
+## 2. 題目原始描述（老師簡報）
+
+> **Idea:** When we pause a video, the picture stays still. However, when we pause an audio, the sound just stops. Can we make the sound sustain instead?
+>
+> **Suggestions:** Use Sine + Noise decomposition to sustain the sinusoidal part and the stationary noise part. Think of this as if we slow down the sound indefinitely.
+
+## 3. 背景與定位
+
+- **理論基礎**：Spectral Modeling Synthesis（SMS，Serra & Smith 1990）的 deterministic + stochastic 分解。
+  - Sines + Noise (S+N)：用濾波過的雜訊取代大量正弦，表示類雜訊成分。
+  - Sines + Noise + Transients (S+N+T)：再加入獨立的暫態模型。
+- **現有類似效果**（都用在音樂創作，且都是「整段頻譜一起凍結」）：
+  - Electro-Harmonix Freeze 吉他效果器：踩下踏板讓音符/和弦無限延音。
+  - Ableton Live 11 的 Spectral Time（Freeze 區塊），常用來把瞬間延長成 pad / drone。
+- **我們的差異化**：因為有正弦 / 雜訊 /（暫態）分解，可以對不同成分做不同處理——保持相干 vs 隨機化、選擇性凍結、把正弦成分轉成音名……
+  報告必須能回答：**「為什麼不直接用現成的 spectral freeze？」**
+
+## 4. 研究問題
+
+**主問題**：哪些成分需要保持相位相干、哪些需要隨機化，才能讓定格的聲音既像暫停那一刻，又不顯得機械？
+
+子問題：
+1. 暫停點落在暫態（鼓聲、子音起始）或靜音上時要怎麼處理？
+2. 完全靜止 vs 加入微小隨機擾動 / 保留 vibrato，哪種聽起來更自然？
+3. S+N 分解相對於簡單基準（§6.2 的 A、B）的優勢，在哪類素材最明顯？
+
+## 5. 應用方向（尚未決定，見 §11）
+
+核心引擎（§6）共用；應用層挑 1 個（最多 2 個）。
+
+| 代號 | 方向 | 說明 | 評估方式 |
+|---|---|---|---|
+| **A** ⭐ | 選擇性暫停 | 只凍結和聲（正弦），鼓/節奏（雜訊 + 暫態）照常播放；或反過來節奏停、人聲繼續。分解本身就是功能，DJ / 現場表演可用 | 聽測 |
+| **B** ⭐ | 扒譜 / 練琴助手 | 停在和弦上讓它持續響，邊聽邊在樂器上找音；再把凍結的正弦成分轉成音名顯示在鍵盤上。注意多聲部時泛音會被誤判成音符 | 音名/和弦正確率 + 使用者試用 |
+| **C** | 封包遺失補償（PLC） | 通話掉封包 = 幾十毫秒的被迫暫停。Interspeech 2022 Audio Deep PLC Challenge（Microsoft）有真實封包遺失紀錄的資料集與 PLCMOS 指標。比較：填靜音 / 重複上一包 / S+N 延續 | PLCMOS、MOS，最容易量化 |
+| **D** | 1x → 0x 速度滑桿 | 暫停 = 播放速度 0 的極限。可用於影片慢動作配音、剪輯時拖曳時間軸的聲音回饋 | 聽測 |
+| **E** | 把暫停瞬間變成樂器 | 凍結的正弦成分整體移調，用鍵盤彈出「那一刻音色」的旋律/和弦（加法合成） | demo 為主 |
+
+建議：兼顧有趣與好評估 → **A 或 B**（兩者都必須有分解才做得到）；想走工程路線 → **C**。
+
+## 6. 系統設計
+
+### 6.1 核心流程
+
+```
+輸入：音檔 x、取樣率 fs、暫停時間 t0
+  │
+  ├─ 分析：取 t0 之前約 100–200 ms 的多個 STFT frame（避免只用單一 frame）
+  │    ├─ 正弦：peak picking + 拋物線內插（dB magnitude）→ 跨 frame 匹配/平均 → {f_k, a_k}
+  │    ├─ 殘差：原訊號 − 正弦重建 → 平滑頻譜包絡（cepstral smoothing 或分頻帶能量）
+  │    └─ 暫態檢查：若 t0 附近有 onset，往前找最近的穩態片段再分析
+  │
+  ├─ 合成（無限長、串流式 block-based）
+  │    ├─ 正弦：oscillator bank，固定 f/a，相位連續（可選：微擾動 / vibrato 循環）
+  │    └─ 雜訊：每 frame 新的隨機相位 × 包絡，Hann 窗 75% overlap-add → 不會聽出循環
+  │
+  └─ 過渡：暫停 / 恢復各做 20–50 ms crossfade；可選「緩慢衰減」模式（像延音踏板）
+```
+
+### 6.2 比較的三種方法
+
+| 方法 | 做法 | 預期特性 |
+|---|---|---|
+| **Baseline A**：random-phase freeze | 取 t0 的 magnitude spectrum，每 frame 配新的隨機相位重複合成（Paulstretch 式） | 最簡單；音調成分會糊成閃爍的雜訊感 |
+| **Baseline B**：phase-vocoder freeze | magnitude 固定，相位依各 bin 頻率（或 instantaneous frequency）持續前進 | 音調較乾淨，但可能有金屬感 / phasiness |
+| **Proposed**：S+N freeze | 正弦用 oscillator（相位連續）；雜訊用包絡 + 隨機相位 | 目標：音調乾淨、雜訊自然、無循環感 |
+
+三者請用同一個介面（§8），方便批次輸出比較。
+
+### 6.3 建議起始參數（需實驗調整）
+
+- fs：44.1 kHz 或 48 kHz；**先做 mono，再擴充 stereo**
+- 分析窗：Hann 或 Blackman-Harris，N = 4096（約 93 ms @44.1k），低音多的素材可加長；hop = N/4
+- Peak 門檻：相對最大峰 −60 dB 起跳；最多保留 60–100 個峰
+- 微擾動：頻率 < 1%、振幅數 dB、調變率 < 5 Hz 的平滑隨機訊號（低通濾波雜訊）
+- Vibrato 保留：擷取 t0 前 0.5–1 s 的 partial 軌跡循環播放，或參考 order-2 sinusoidal modeling（Marchand & Raspaud）
+- 立體聲：正弦相位左右一致；雜訊若左右各自獨立隨機，聲像會變寬 → 做成選項並在報告中討論
+
+### 6.4 邊界情況
+
+- 停在靜音 → 輸出靜音，或往前找最近的非靜音片段（設計選擇，需決定）
+- 停在暫態 / 爆破音 → 往回找穩態片段
+- 多聲部音樂 → 峰值很多、相近的峰可能合併
+- 鋼琴等本身會衰減的聲音 → 凍結在衰減中的某一點，是否要模擬自然衰減？
+- 錄音本身的殘響 → 會被分到正弦或雜訊，觀察其影響
+
+## 7. 實驗與評估
+
+**測試素材**（每類 1–2 段，5–10 秒；優先使用自錄或 CC 授權素材）：
+- 獨唱人聲
+- 有 vibrato 的弦樂
+- 鋼琴
+- 多聲部流行歌
+- 語音：分別停在母音 / 擦音 / 爆破音
+- 環境聲
+
+**主觀評估**：找同學聽測（10 人以上），3 種方法 × 各素材，分別評分：
+1. 自然度
+2. 像不像暫停的那一刻
+
+（1–5 分 MOS 或 MUSHRA-like；若做微擾動，可作為額外變因）
+
+**客觀評估**：
+- 定格輸出的長時平均頻譜 vs 暫停點頻譜的距離（log-spectral distance）
+- 是否有可察覺的循環（例如包絡的自相關）
+- 運算量：產生 1 秒輸出所需時間（能否即時）
+
+**應用專屬**：C → PLCMOS / 與資料集基準比較；B → 音名正確率。
+
+## 8. 技術棧與專案結構
+
+- 開發環境：Windows 筆電，已安裝 Anaconda / miniconda → 使用 conda env
+- Python 3.10+：`numpy`, `scipy`, `soundfile`, `librosa`（STFT / onset 偵測）, `matplotlib`
+- Demo：`sounddevice`（即時播放器）或 Gradio / Streamlit（網頁 demo），待 §11 決定
+
+```
+audio-pause/
+├─ README.md
+├─ PROJECT_BRIEF.md          # 本文件
+├─ environment.yml
+├─ .gitignore                # 排除 data/、outputs/
+├─ audio_pause/
+│  ├─ __init__.py
+│  ├─ stft.py                # 窗函數、STFT / ISTFT、overlap-add 工具
+│  ├─ sinusoidal.py          # peak picking、拋物線內插、partial 匹配、oscillator bank
+│  ├─ noise.py               # 殘差、頻譜包絡、雜訊合成
+│  ├─ transient.py           # onset / 暫態偵測、穩態片段搜尋
+│  ├─ freeze.py              # Baseline A / B / S+N，統一介面
+│  └─ player.py              # 串流式播放：play / pause(freeze) / resume + crossfade
+├─ apps/                     # 應用層（依 §5 選定方向）
+├─ scripts/
+│  ├─ render_examples.py     # 批次輸出：每個素材 × 每種方法
+│  └─ make_listening_test.py # 產生聽測題目（隨機順序、匿名檔名）
+├─ eval/                     # 客觀指標、聽測結果分析
+├─ data/clips/               # 測試素材（不進 git）
+├─ outputs/                  # 輸出 wav / 圖（不進 git）
+└─ tests/
+```
+
+統一介面建議：
+
+```python
+class Freezer:
+    def __init__(self, x: np.ndarray, fs: int, t0: float, **params):
+        """在 t0 附近做分析，建立要凍結的模型。"""
+
+    def render(self, n_samples: int) -> np.ndarray:
+        """串流式產生接下來 n_samples 個樣本；可無限次呼叫。"""
+
+# 實作：RandomPhaseFreezer (A)、PhaseVocoderFreezer (B)、SineNoiseFreezer (Proposed)
+```
+
+## 9. 給 Claude Code 的第一批任務（依序）
+
+1. **專案骨架**：建立 §8 的結構、`environment.yml`、`.gitignore`、README。
+2. **Baseline A**：實作 random-phase freeze；`scripts/render_examples.py` 能對一個 wav、給定 t0 輸出「原音播到 t0 → 凍結 5 秒 → 恢復播放」的 wav。
+   - 驗收：暫停 / 恢復處無爆音（crossfade 正確）；凍結段的長時頻譜與 t0 頻譜接近。
+3. **Baseline B**：實作 phase-vocoder freeze，同樣輸出比較 wav。
+4. **S+N freeze**：實作 `sinusoidal.py` + `noise.py`。
+   - 單元測試：合成訊號（例如 440 Hz + 880 Hz 正弦 + 白雜訊），檢查估到的頻率誤差 < 1 Hz、雜訊包絡大致平坦。
+5. **比較圖**：原音 / A / B / S+N 的頻譜圖並排，存到 `outputs/`。
+6. **進階選項**：暫態處理、微擾動、vibrato 循環、緩慢衰減模式。
+7. **應用層 + demo**：依 §11 決定的方向實作。
+8. **評估**：聽測素材產生腳本、客觀指標、結果分析圖表。
+
+## 10. 時程（12/6 → 12/23）
+
+| 日期 | 工作 |
+|---|---|
+| 12/6–12/9 | 專案骨架、Baseline A / B、收集素材；**決定應用方向** |
+| 12/10–12/14 | S+N freeze 離線版、暫態處理、微擾動 |
+| 12/15–12/17 | 應用層 + 互動 demo |
+| 12/18–12/20 | 聽測 + 客觀指標 |
+| 12/20–12/22 | 書面報告、投影片、demo 彩排 |
+| **12/23（三）** | **課堂報告** |
+
+**3 人分工建議**：
+- 成員 1：正弦分析與合成（`sinusoidal.py`）
+- 成員 2：雜訊與暫態（`noise.py`、`transient.py`）
+- 成員 3：播放器介面、應用層、聽測與評估
+
+## 11. 待決定事項（動工前請先跟我確認）
+
+- [ ] 應用方向：A / B / C / D / E 選哪個？（目前傾向 A 或 B）
+- [ ] 組員與分工
+- [ ] Demo 形式：離線 wav 比較 / Python 即時播放器 / 網頁
+- [ ] 是否處理立體聲
+- [ ] Proposal 是否已繳交、老師有無回饋
+
+## 12. 參考資料
+
+**Sines + Noise / SMS**
+- X. Serra & J. O. Smith, "Spectral Modeling Synthesis: A Sound Analysis/Synthesis Based on a Deterministic plus Stochastic Decomposition," *Computer Music Journal* 14(4), 1990.
+- SMS Tools（UPF MTG）：https://www.upf.edu/web/mtg/sms-tools
+- J. O. Smith, *Spectral Audio Signal Processing* — Spectral Modeling Synthesis：https://ccrma.stanford.edu/~jos/sasp/Spectral_Modeling_Synthesis.html
+- D. Ellis, Sinewave and Sinusoid+Noise Analysis/Synthesis in Matlab：https://www.ee.columbia.edu/~dpwe/LabROSA/matlab/sinemodel/
+- T. Virtanen, *Audio Signal Modeling with Sinusoids plus Noise*（MSc thesis）：https://homepages.tuni.fi/tuomas.virtanen/papers/MScThesis.pdf
+
+**時間拉伸 / 凍結**
+- S. Marchand & M. Raspaud, "Enhanced Time-Stretching Using Order-2 Sinusoidal Modeling," DAFx 2004：https://dafx.de/paper-archive/2004/P_076.PDF
+- "Noise Morphing for Audio Time Stretching"（arXiv 2312.14586，文中整理了 Paulstretch、S+T+N 等極端時間拉伸文獻）：https://arxiv.org/abs/2312.14586
+- L. Fierro, A. Wright, V. Välimäki, M. Hämäläinen, "Extreme audio time stretching using neural synthesis," ICASSP 2023.
+
+**封包遺失補償（方向 C）**
+- L. Diener et al., "INTERSPEECH 2022 Audio Deep Packet Loss Concealment Challenge"：https://arxiv.org/abs/2204.05222
+- 資料集：https://github.com/microsoft/PLC-Challenge
+
+**現有 freeze 效果（定位比較用）**
+- Ableton Live 11 Spectral Time：https://www.ableton.com/en/blog/spectral-sound-a-look-at-live-11s-new-spectral-devices/
+- Electro-Harmonix Freeze（Sound On Sound 評測）：https://www.soundonsound.com/reviews/electro-harmonix-freeze
