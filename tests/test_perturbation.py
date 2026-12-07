@@ -5,7 +5,7 @@ from scipy.signal import hilbert
 
 from audio_pause.freeze import SineNoiseFreezer
 from audio_pause.player import render_pause_demo
-from audio_pause.sinusoidal import Lfo, render_sines
+from audio_pause.sinusoidal import Lfo, oscillator_bank, render_sines
 
 FS = 44100
 T0 = 2.0
@@ -38,8 +38,16 @@ def test_lfo_unit_std_and_integral():
 
 def test_zero_perturbation_is_static():
     x = sine()
+    f = SineNoiseFreezer(x, FS, T0, seed=0, drift_cents=0.0, am_db=0.0, noise_gain=0.0)
+    s = f.state
+    static, _ = oscillator_bank(s.sine_freqs, s.sine_amps, s.sine_phases, FS, FS)
+    np.testing.assert_allclose(f.render(FS), static, atol=1e-9)
+
+
+def test_default_is_mild_perturbation():
+    x = sine()
     a = SineNoiseFreezer(x, FS, T0, seed=0).render(FS)
-    b = SineNoiseFreezer(x, FS, T0, seed=0, drift_cents=0.0, am_db=0.0).render(FS)
+    b = SineNoiseFreezer(x, FS, T0, seed=0, drift_cents=2.0, am_db=1.0).render(FS)
     np.testing.assert_array_equal(a, b)
 
 

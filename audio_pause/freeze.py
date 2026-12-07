@@ -221,8 +221,8 @@ class SineNoiseFreezer(_FrameFreezer):
         overlap: int = 4,
         sine_gain: float = 1.0,
         noise_gain: float = 1.0,
-        drift_cents: float = 0.0,
-        am_db: float = 0.0,
+        drift_cents: float = 2.0,
+        am_db: float = 1.0,
         mod_rate_hz: float = 3.0,
         seed=None,
         **sine_params,
@@ -231,7 +231,8 @@ class SineNoiseFreezer(_FrameFreezer):
         self.state = analyze(x, fs, t0, n_fft=n_fft, n_syn=n_syn, **sine_params)
         self.sine_gain = sine_gain
         self.noise_gain = noise_gain
-        # 微擾動（預設關閉）：整體音高漂移 drift_cents、各 partial 振幅起伏 am_db，都慢於 mod_rate_hz
+        # 微擾動：整體音高漂移 drift_cents、各 partial 振幅起伏 am_db，都慢於 mod_rate_hz。
+        # 預設 2 cents、1 dB（2026-12-07 聽過靜止／輕微／較強三種後選定）；兩個都設 0 就是完全靜止。
         self.drift_cents = drift_cents
         self.am_db = am_db
         rng_mod = np.random.default_rng(None if seed is None else [seed, 1])

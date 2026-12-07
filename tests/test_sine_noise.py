@@ -72,7 +72,7 @@ def test_tone_stays_clean_under_noise():
 
 def test_phase_continues_from_t0():
     x = make("tones")
-    y, _ = render_pause_demo(x, FS, T0, SineNoiseFreezer(x, FS, T0, seed=0), hold_s=2.0)
+    y, _ = render_pause_demo(x, FS, T0, SineNoiseFreezer(x, FS, T0, seed=0, drift_cents=0.0, am_db=0.0), hold_s=2.0)
     n = N0 + int(0.1 * FS)
     assert np.max(np.abs(y[N0:n] - x[N0:n])) < 0.05 * 0.45
 
