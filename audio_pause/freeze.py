@@ -274,6 +274,15 @@ class SineNoiseFreezer(_FrameFreezer):
             now.noise_env = self.state.noise_env
             self.state = now
             n_a = int(round(t0 * fs))
+        elif transient == "ahead" and self.steady.onset is not None:
+            # "ahead"：正弦改取 onset 之後第一段放得下 3 個 frame 的地方，必要時超過 t0（最多約 0.2 秒）。
+            # 這已經不是「暫停不看未來」，是給扒譜用的：停在鼓點上時想知道的是鼓點帶進來的和弦。
+            t_end = self.steady.onset + 0.03 + (n_fft + 2 * (n_fft // 4)) / fs
+            t_end = min(max(t_end, t0), len(x) / fs)
+            now = analyze(x, fs, t_end, n_fft=n_fft, n_syn=n_syn, n_frames=3, **sine_params)
+            now.noise_env = self.state.noise_env
+            self.state = now
+            n_a = int(round(t_end * fs))
         # 分析點比 t0 早時，把相位外推到 t0，進入凍結時仍接得上
         lead = (int(round(t0 * fs)) - n_a) / fs
         self.state.sine_phases = np.mod(self.state.sine_phases + 2.0 * np.pi * self.state.sine_freqs * lead, 2.0 * np.pi)
