@@ -28,7 +28,7 @@ conda activate audio-pause
 python -m pytest -q
 ```
 
-最後一行顯示全部 passed 就是裝好了。之後每次打開新的視窗，都要先執行 `conda activate audio-pause`。
+最後一行顯示全部 passed 就是裝好了。`environment.yml` 有更新時，執行 `conda env update -f environment.yml` 補裝新套件。之後每次打開新的視窗，都要先執行 `conda activate audio-pause`。
 
 ## 使用
 
@@ -67,8 +67,8 @@ python scripts/suggest_t0.py
 python eval/eval_notes.py
 ```
 
-也可以用有標註的錄音評分（`--data piano`、`--data guitar`，或把兩者混在一起的 `--data mix`）。資料集要自己下載，網址和放置位置寫在 `eval/datasets.py` 開頭。
-預設只跑調參數用的那一半；**`--split test` 是保留組，已經在 2026-12-16 用來打最終分數，不要再看著它調參數**。
+也可以用有標註的錄音評分（`--data piano`、`--data guitar`、把兩者混在一起的 `--data mix`，或 20 首完整編曲的 `--data band`）。資料集要自己下載，網址和放置位置寫在 `eval/datasets.py` 開頭。
+預設只跑調參數用的那一半；**`--split test` 是保留組，已經用來打最終分數，不要再看著它調參數**。
 改了 `pitch.py`、`notes.py` 或 `verify.py` 的線索之後，要用 `python eval/train_verifier.py` 重新訓練（約 15–40 分鐘，看電腦忙不忙）。
 
 其他參數可以在指令後面加 `--help` 查看（`suggest_t0.py` 除外，它只接受資料夾路徑）。
