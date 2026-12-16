@@ -8,5 +8,7 @@ dependencies:
   - matplotlib
   - librosa
   - pysoundfile
+  - mido
+  - pyyaml
   - python-sounddevice
   - pytest
