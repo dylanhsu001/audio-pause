@@ -1,0 +1,69 @@
+"""候選＋驗證：樹的計算、泛音分配，以及找回小聲的音。"""
+
+import numpy as np
+
+from audio_pause.notes import find_notes
+from audio_pause.verify import FEATURES, _model, candidates, predict, share_partials, verified_notes
+
+
+def series(midi, n=12, level=1.0):
+    h = np.arange(1, n + 1)
+    return h * 440.0 * 2.0 ** ((midi - 69) / 12.0), level / h
+
+
+def mix(*parts):
+    """和弦的正弦清單；太近（2 Hz 內）的兩個合成一個，像真的頻譜分析那樣。"""
+    f = np.concatenate([p[0] for p in parts])
+    a = np.concatenate([p[1] for p in parts])
+    order = np.argsort(f)
+    out: list[list[float]] = []
+    for fk, ak in zip(f[order], a[order]):
+        if out and fk - out[-1][0] < 2.0:
+            out[-1][1] += ak
+        else:
+            out.append([fk, ak])
+    return np.array(out).T
+
+
+def test_predict_walks_the_trees():
+    # 一棵樹：第 0 個線索 <= 0 時 -2，否則看第 1 個線索 <= 5 時 +1、不然 +3；基準 0.5
+    z = {
+        "roots": np.array([0]),
+        "feature": np.array([0, 0, 1, 0, 0]),
+        "threshold": np.array([0.0, 0, 5.0, 0, 0]),
+        "left": np.array([1, 0, 3, 0, 0]),
+        "right": np.array([2, 0, 4, 0, 0]),
+        "leaf": np.array([False, True, False, True, True]),
+        "value": np.array([0, -2.0, 0, 1.0, 3.0]),
+        "baseline": np.array(0.5),
+    }
+    score = np.array([-1.5, 1.5, 3.5])
+    assert np.allclose(predict(np.array([[-1.0, 9.0], [1.0, 5.0], [1.0, 6.0]]), z), 1 / (1 + np.exp(-score)))
+
+
+def test_saved_model_matches_the_features():
+    assert tuple(_model()["features"]) == FEATURES
+    f, a = mix(series(60), series(64))
+    assert all(len(v) == len(FEATURES) for v in candidates(f, a, 440.0).values())
+
+
+def test_quiet_note_is_kept():
+    f, a = mix(series(48), series(55), series(64, level=0.12))  # E4 比另外兩個音小聲約 18 dB
+    assert 64 not in {n.midi for n in find_notes(f, a)}
+    assert {n.midi for n in verified_notes(f, a, a4=440.0)} == {48, 55, 64}
+
+
+def test_partials_are_shared_not_duplicated():
+    f, a = mix(series(48), series(55))
+    notes = share_partials(f, a, [48, 55], 440.0)
+    total = np.zeros(len(f))
+    for n in notes:
+        total[n.partials] += n.share
+    assert np.all(total <= 1.0 + 1e-9)
+    both = int(np.argmin(np.abs(f - 3 * 130.81)))  # C3 的第 3 泛音 = G3 的第 2 泛音
+    shares = [float(n.share[list(n.partials).index(both)]) for n in notes]
+    assert np.allclose(shares, [0.4, 0.6], atol=0.03)  # 一樣大聲的兩個音：1/3 對 1/2
+
+
+def test_empty_input():
+    assert verified_notes(np.zeros(0), np.zeros(0)) == []

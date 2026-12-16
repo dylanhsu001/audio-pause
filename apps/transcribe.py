@@ -26,9 +26,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from audio_pause.freeze import band_weight  # noqa: E402
-from audio_pause.notes import Note, estimate_a4, find_notes, note_name  # noqa: E402
+from audio_pause.notes import Note, estimate_a4, note_name  # noqa: E402
 from audio_pause.pitch import pitch_freezer  # noqa: E402
 from audio_pause.player import render_pause_demo  # noqa: E402
+from audio_pause.verify import verified_notes  # noqa: E402
 
 REGISTERS = {"low": (30.0, 250.0), "mid": (250.0, 1000.0), "high": (1000.0, 8000.0)}
 INK, MUTED, ACCENT = "#1f2937", "#9ca3af", "#2563eb"
@@ -118,7 +119,7 @@ def main() -> None:
     f = pitch_freezer(x, fs, args.t0)
     freqs, amps = f.state.sine_freqs, f.state.sine_amps
     a4 = estimate_a4(freqs, amps)
-    notes = find_notes(freqs, amps, a4=a4)
+    notes = verified_notes(freqs, amps, a4=a4)
     sp = f.steady
     where = f"analysed up to {f.state.t0:.3f} s" + (f" (onset at {sp.onset:.3f} s)" if sp.onset is not None else "")
     print(f"{len(freqs)} sinusoids, {len(notes)} notes, A4 = {a4:.1f} Hz, {where}")
