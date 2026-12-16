@@ -55,7 +55,8 @@ def test_octave_pair_found_when_even_harmonics_stick_out():
     hi_f, hi_a = series(72, n=6)
     a = lo_a.copy()
     a[1::2] += hi_a  # 高八度的泛音疊在低音的偶數階上
-    assert names(find_notes(lo_f, a)) == ["C4", "C5"]
+    # 這裡只驗機制，用較低的門檻。預設的 12 dB 分不出一樣大聲的八度：在真實錄音上，低門檻多報的比找回的多
+    assert names(find_notes(lo_f, a, octave_db=5.0)) == ["C4", "C5"]
     assert names(find_notes(lo_f, lo_a)) == ["C4"]  # 沒有高八度時不會多報
 
 

@@ -25,17 +25,13 @@ import soundfile as sf  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from audio_pause.freeze import SineNoiseFreezer, band_weight  # noqa: E402
-from audio_pause.notes import Note, estimate_a4, find_notes, midi_of, note_name  # noqa: E402
+from audio_pause.freeze import band_weight  # noqa: E402
+from audio_pause.notes import Note, estimate_a4, find_notes, note_name  # noqa: E402
+from audio_pause.pitch import pitch_freezer  # noqa: E402
 from audio_pause.player import render_pause_demo  # noqa: E402
 
 REGISTERS = {"low": (30.0, 250.0), "mid": (250.0, 1000.0), "high": (1000.0, 8000.0)}
 INK, MUTED, ACCENT = "#1f2937", "#9ca3af", "#2563eb"
-
-
-def pitch_freezer(x, fs, t0, seed=0) -> SineNoiseFreezer:
-    """扒譜用的設定：只留正弦、不加微擾動；停在暫態上時分析改取 onset 之後。"""
-    return SineNoiseFreezer(x, fs, t0, transient="ahead", drift_cents=0.0, am_db=0.0, noise_gain=0.0, seed=seed)
 
 
 def render(x, fs, t0, weights, hold, pre, post, seed=0) -> np.ndarray:
@@ -145,7 +141,6 @@ def main() -> None:
     for k, y in rendered.items():
         sf.write(args.out / f"{name}_{k}.wav", y * scale, fs, subtype="PCM_16")
     print("wrote:", f"{name}_notes.png,", ", ".join(f"{name}_{k}.wav" for k in rendered))
-    _ = midi_of  # 保留匯入供互動使用
 
 
 if __name__ == "__main__":

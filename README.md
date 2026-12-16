@@ -6,7 +6,7 @@ ASAS 2026 期末專題（Topic 3）：音樂按下暫停時，讓那一刻的聲
 
 | 部分 | 目標 | 主要檔案 |
 |---|---|---|
-| 扒譜演算法 | 停在一個和弦上，列出這一刻有哪些音，可以單獨聽其中一個音。精準優先 | `audio_pause/notes.py`、`apps/transcribe.py`、`eval/` |
+| 扒譜演算法 | 停在一個和弦上，列出這一刻有哪些音，可以單獨聽其中一個音。精準優先 | `audio_pause/notes.py`、`pitch.py`、`apps/transcribe.py`、`eval/` |
 | 舒適演算法 | 同樣把聲音延續下去，聽起來舒服優先 | 新檔，建議 `apps/comfort.py` |
 | 串流 | 即時播放，按下暫停就接上凍結的聲音 | 新檔，建議 `apps/stream.py` |
 
@@ -80,6 +80,7 @@ python eval/eval_notes.py
 | `audio_pause/sinusoidal.py`、`noise.py` | S+N 的正弦和雜訊兩部分 |
 | `audio_pause/transient.py` | 停在鼓點等暫態上時的處理 |
 | `audio_pause/notes.py` | 把泛音歸組成音，估計調音基準 |
+| `audio_pause/pitch.py` | 扒譜用的凍結設定，低頻改用較長的分析窗 |
 | `audio_pause/player.py`、`stft.py` | 播放流程與淡入淡出、STFT 工具 |
 | `apps/` | 扒譜助手 |
 | `scripts/` | 產生比較用的聲音和圖 |
@@ -101,7 +102,7 @@ python eval/eval_notes.py
 
 約定：
 
-- 盡量只改自己負責的檔案。`audio_pause/` 裡除了 `notes.py` 都是共用的，要改先在群組說一聲。
+- 盡量只改自己負責的檔案。`audio_pause/` 裡除了 `notes.py`、`pitch.py` 都是共用的，要改先在群組說一聲。
 - 出現 conflict 時先不要亂按，到群組問。
 - 不要上傳歌曲、別人的錄音，或含學號的報告。
 - 改變做法或參數時，把決定和理由記到 `PROJECT_BRIEF.md` 第 0 節。

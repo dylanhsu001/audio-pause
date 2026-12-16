@@ -4,7 +4,7 @@
 指標是音符層級的 precision / recall / F1（四捨五入到最近的 MIDI 音）。
 pc F1 只看音名、不分八度，用來分辨「完全找錯」和「八度錯」。
 
-用法：python eval/eval_notes.py --transient ahead [--data guitar|piano] [--when attack] [--show-errors]
+用法：python eval/eval_notes.py [--data guitar|piano] [--when attack] [--show-errors]
 錄音預設只跑 dev 組。--split test 是保留組，參數定案後才跑，不要看著它調參數。
 """
 
@@ -24,10 +24,13 @@ from datasets import DATASETS  # noqa: E402
 
 from audio_pause.freeze import SineNoiseFreezer  # noqa: E402
 from audio_pause.notes import estimate_a4, find_notes, note_name, peaks_as_notes  # noqa: E402
+from audio_pause.pitch import pitch_freezer  # noqa: E402
 
 
-def transcribe(x, fs, t0, transient="ahead"):
-    """和 apps/transcribe.py 相同的分析：微擾動關、雜訊關、停在暫態上時往後取。"""
+def transcribe(x, fs, t0, transient="app"):
+    """"app" 是扒譜實際用的分析（含低頻長窗）；其他選項只用 4096 點窗，比較暫態處理時用。"""
+    if transient == "app":
+        return pitch_freezer(x, fs, t0).state
     return SineNoiseFreezer(x, fs, t0, transient=transient, drift_cents=0.0, am_db=0.0, noise_gain=0.0, seed=0).state
 
 
@@ -52,7 +55,7 @@ def main() -> None:
     ap.add_argument("--show-errors", action="store_true")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE", help="覆寫 find_notes 的參數，做消融比較用")
     ap.add_argument("--brief", action="store_true", help="只印一行：各類別的 F1 與整體結果")
-    ap.add_argument("--transient", default="ahead", choices=["split", "back", "off", "ahead"], help="停在暫態上時的分析方式")
+    ap.add_argument("--transient", default="app", choices=["app", "ahead", "back", "split", "off"], help="app 是扒譜實際用的分析；其他是只用短窗時停在暫態上的處理方式")
     ap.add_argument("--data", default="synth", choices=["synth", *DATASETS], help="synth 是合成和弦")
     ap.add_argument("--split", default="dev", choices=["dev", "test"], help="只對錄音有效；test 是保留組")
     ap.add_argument("--when", default="steady", choices=["steady", "attack"], help="只對錄音有效：暫停在和弦穩定時，或剛彈下去 0.05 秒")

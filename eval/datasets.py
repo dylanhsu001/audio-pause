@@ -26,7 +26,7 @@ import soundfile as sf
 DATA = Path(__file__).resolve().parents[1] / "data" / "datasets"
 MIN_STEADY = 0.27  # 題目要求音的組合至少維持這麼久（秒）：分析最多用 t0 前 0.21 秒
 WHEN = {"steady": 0.25, "attack": 0.05}  # 暫停點在「音的組合改變」之後多久
-PRE, POST = 2.0, 0.5  # 只讀暫停點前後這麼長的聲音（分析最多往前看 1.5 秒、往後 0.2 秒）
+PRE, POST = 2.0, 1.0  # 只讀暫停點前後這麼長的聲音
 
 
 @dataclass
