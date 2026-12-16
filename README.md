@@ -6,7 +6,7 @@ ASAS 2026 期末專題（Topic 3）：音樂按下暫停時，讓那一刻的聲
 
 | 部分 | 目標 | 主要檔案 |
 |---|---|---|
-| 扒譜演算法 | 停在一個和弦上，列出這一刻有哪些音，可以單獨聽其中一個音。精準優先 | `audio_pause/notes.py`、`pitch.py`、`apps/transcribe.py`、`eval/` |
+| 扒譜演算法 | 停在一個和弦上，列出這一刻有哪些音，可以單獨聽其中一個音。精準優先 | `audio_pause/notes.py`、`pitch.py`、`verify.py`、`apps/transcribe.py`、`eval/` |
 | 舒適演算法 | 同樣把聲音延續下去，聽起來舒服優先 | 新檔，建議 `apps/comfort.py` |
 | 串流 | 即時播放，按下暫停就接上凍結的聲音 | 新檔，建議 `apps/stream.py` |
 
@@ -68,7 +68,8 @@ python eval/eval_notes.py
 ```
 
 也可以用有標註的錄音評分（`--data piano` 或 `--data guitar`）。資料集要自己下載，網址和放置位置寫在 `eval/datasets.py` 開頭。
-預設只跑調參數用的那一半；**`--split test` 是保留組，參數定案後才跑**。
+預設只跑調參數用的那一半；**`--split test` 是保留組，已經在 2026-12-16 用來打最終分數，不要再看著它調參數**。
+改了 `pitch.py`、`notes.py` 或 `verify.py` 的線索之後，要用 `python eval/train_verifier.py` 重新訓練（約 15 分鐘）。
 
 其他參數可以在指令後面加 `--help` 查看（`suggest_t0.py` 除外，它只接受資料夾路徑）。
 
@@ -80,6 +81,7 @@ python eval/eval_notes.py
 | `audio_pause/sinusoidal.py`、`noise.py` | S+N 的正弦和雜訊兩部分 |
 | `audio_pause/transient.py` | 停在鼓點等暫態上時的處理 |
 | `audio_pause/notes.py` | 把泛音歸組成音，估計調音基準 |
+| `audio_pause/verify.py`、`verifier.npz` | 判斷每個候選音是不是真的在響，以及訓練好的模型 |
 | `audio_pause/pitch.py` | 扒譜用的凍結設定，低頻改用較長的分析窗 |
 | `audio_pause/player.py`、`stft.py` | 播放流程與淡入淡出、STFT 工具 |
 | `apps/` | 扒譜助手 |
@@ -102,7 +104,7 @@ python eval/eval_notes.py
 
 約定：
 
-- 盡量只改自己負責的檔案。`audio_pause/` 裡除了 `notes.py`、`pitch.py` 都是共用的，要改先在群組說一聲。
+- 盡量只改自己負責的檔案。`audio_pause/` 裡除了 `notes.py`、`pitch.py`、`verify.py` 都是共用的，要改先在群組說一聲。
 - 出現 conflict 時先不要亂按，到群組問。
 - 不要上傳歌曲、別人的錄音，或含學號的報告。
 - 改變做法或參數時，把決定和理由記到 `PROJECT_BRIEF.md` 第 0 節。
