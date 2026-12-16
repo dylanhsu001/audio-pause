@@ -2,7 +2,7 @@
 
 只用調參數組（dev）；合成題不參加訓練，只拿來看。
 交叉驗證：吉他輪流留一位演奏者；鋼琴依和弦種類分三組，測試時的和弦種類完全沒訓練過，檢查它不是在背和弦。
-吉他和鋼琴的總權重相同。需要 scikit-learn（裝 librosa 時會一起裝）。
+吉他、鋼琴、混音三種題目的總權重相同；混音的吉他部分照演奏者分組。需要 scikit-learn（裝 librosa 時會一起裝）。
 
 用法：python eval/train_verifier.py            訓練並覆寫 audio_pause/verifier.npz
 """
@@ -20,13 +20,13 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "eval"))
 
 from chords import FS, test_set  # noqa: E402
-from datasets import guitar, piano  # noqa: E402
+from datasets import guitar, mix, piano  # noqa: E402
 
 from audio_pause.notes import estimate_a4, find_notes  # noqa: E402
 from audio_pause.pitch import pitch_freezer  # noqa: E402
-from audio_pause.verify import FEATURES, MODEL, candidates, predict  # noqa: E402
+from audio_pause.verify import FEATURES, MODEL, Past, candidates, predict  # noqa: E402
 
-SETS = ("guitar steady", "guitar attack", "piano steady", "piano attack", "synth")
+SETS = ("guitar steady", "guitar attack", "piano steady", "piano attack", "mix steady", "mix attack", "synth")
 
 
 def prepare(job) -> dict:
@@ -35,13 +35,13 @@ def prepare(job) -> dict:
     s = pitch_freezer(x, fs, t0).state
     a4 = 440.0 if name == "synth" else estimate_a4(s.sine_freqs, s.sine_amps)
     old = {n.midi for n in find_notes(s.sine_freqs, s.sine_amps, a4=a4)}
-    return {"set": name, "name": q.name, "truth": set(q.midi), "old": old, "cand": candidates(s.sine_freqs, s.sine_amps, a4)}
+    return {"set": name, "name": q.name, "truth": set(q.midi), "old": old, "cand": candidates(s.sine_freqs, s.sine_amps, a4, Past(x, fs, t0))}
 
 
 def assign_folds(rows: list[dict]) -> None:
     shapes: dict[tuple, int] = {}
     for r in rows:
-        if r["set"].startswith("guitar"):
+        if r["set"].startswith(("guitar", "mix")):
             r["fold"] = int(r["name"][:2])
         elif r["set"] == "synth":
             r["fold"] = -1
@@ -50,15 +50,18 @@ def assign_folds(rows: list[dict]) -> None:
             r["fold"] = shapes.setdefault(shape, len(shapes) % 3)
 
 
-def fit(rows: list[dict]):
+def fit(rows: list[dict], drop: tuple[int, ...] = ()):
+    """drop 是要拿掉的線索（消融用）：訓練時全部設成 0，樹就用不到它。"""
     from sklearn.ensemble import HistGradientBoostingClassifier
 
-    n = {k: sum(r["set"].startswith(k) for r in rows) for k in ("guitar", "piano")}
+    n = {k: sum(r["set"].startswith(k) for r in rows) for k in ("guitar", "piano", "mix")}
     X = [v for r in rows for v in r["cand"].values()]
     y = [m in r["truth"] for r in rows for m in r["cand"]]
     w = np.array([1.0 / n[r["set"].split()[0]] for r in rows for _ in r["cand"]])
     model = HistGradientBoostingClassifier(max_iter=150, max_leaf_nodes=12, learning_rate=0.06, min_samples_leaf=60, early_stopping=False, random_state=0)
-    return model.fit(np.array(X, dtype=float), y, sample_weight=w / w.mean())
+    X = np.array(X, dtype=float)
+    X[:, list(drop)] = 0.0
+    return model.fit(X, y, sample_weight=w / w.mean())
 
 
 def export(model) -> dict[str, np.ndarray]:
@@ -93,21 +96,25 @@ def scores(rows: list[dict], pick) -> str:
 
 
 def main() -> None:
-    jobs = [(f"{d.__name__} {w}", q) for d in (guitar, piano) for w in ("steady", "attack") for q in d("dev", w)]
+    jobs = [(f"{d.__name__} {w}", q) for d in (guitar, piano, mix) for w in ("steady", "attack") for q in d("dev", w)]
     jobs += [("synth", q) for q in test_set()]
     with Pool(6) as pool:
         rows = pool.map(prepare, jobs, chunksize=8)
     assign_folds(rows)
     real = [r for r in rows if r["fold"] >= 0]
-    for f in (0, 1, 2, -1):
-        model = fit([r for r in real if r["fold"] != f])
-        for r in rows:
-            if r["fold"] == f:
-                r["p"] = dict(zip(r["cand"], model.predict_proba(np.array(list(r["cand"].values()), dtype=float))[:, 1])) if r["cand"] else {}
+    time_cues = tuple(FEATURES.index(k) for k in ("independent_db", "past_db"))
+    for key, drop in (("p", ()), ("p_no_time", time_cues)):
+        for f in (0, 1, 2, -1):
+            model = fit([r for r in real if r["fold"] != f], drop)
+            for r in rows:
+                if r["fold"] == f:
+                    r[key] = dict(zip(r["cand"], model.predict_proba(np.array(list(r["cand"].values()), dtype=float))[:, 1])) if r["cand"] else {}
     print("cross-validated on dev: P R F1 exact for", " | ".join(SETS))
     print("energy stop (find_notes)  ", scores(rows, lambda r: r["old"]))
     for t in (0.35, 0.4, 0.45, 0.5, 0.55):
         print(f"verified, threshold {t:.2f}  ", scores(rows, lambda r, t=t: {m for m, p in r["p"].items() if p >= t}))
+
+    print("without time cues, 0.45   ", scores(rows, lambda r: {m for m, p in r["p_no_time"].items() if p >= 0.45}))
 
     final = fit(real)
     z = export(final)

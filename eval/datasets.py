@@ -107,4 +107,74 @@ def piano(split: str, when: str = "steady") -> Iterator[Question]:
         yield Question(f"piano {sorted(midi)} @ {t0:.2f}", (kind, register(low)), root / "live_grand_piano.wav", t0, frozenset(midi))
 
 
-DATASETS = {"guitar": guitar, "piano": piano}
+@dataclass
+class Mix(Question):
+    """吉他（path、t0）加上一個鋼琴片段和鼓。鋼琴在暫停前 lead 秒才進來，所以兩個樂器不是同時開始。"""
+
+    piano_path: Path = None
+    piano_start: float = 0.0  # 這個鋼琴和弦在鋼琴檔裡的開始時間
+    lead: float = 0.3
+    piano_db: float = 0.0  # 鋼琴相對吉他的音量（暫停點前 0.2 秒的 RMS）
+    drum_lead: float | None = None  # 鼓在暫停前多久；None 就是沒有鼓
+    seed: int = 0
+
+    def load(self) -> tuple[np.ndarray, int, float]:
+        x, fs, t0 = super().load()
+        n0 = int(round(t0 * fs))
+        assert sf.info(self.piano_path).samplerate == fs
+        start = int(round(self.piano_start * fs))
+        p, _ = sf.read(self.piano_path, start=start, stop=start + int(0.98 * fs), always_2d=True)  # 一個和弦長 1 秒
+        p = p.mean(axis=1)
+        fade = int(0.02 * fs)
+        p[-fade:] *= np.linspace(1.0, 0.0, fade)
+        on = n0 - int(round(self.lead * fs))
+        part = np.zeros(len(x))
+        stop = min(len(x), on + len(p))
+        part[on:stop] = p[: stop - on]
+        near = slice(max(0, n0 - int(0.2 * fs)), n0)
+        rms = lambda v: np.sqrt(np.mean(v[near] ** 2)) + 1e-9  # noqa: E731
+        level = rms(x)
+        y = x + part * level / rms(part) * 10.0 ** (self.piano_db / 20.0)
+        if self.drum_lead is not None:
+            rng = np.random.default_rng(self.seed)
+            hit = n0 - int(round(self.drum_lead * fs))
+            k = np.arange(len(x) - hit)
+            snare = rng.standard_normal(len(k)) * np.exp(-k / (0.06 * fs))
+            kick = np.sin(2 * np.pi * (50.0 * k / fs + 1.5 * (1 - np.exp(-k / (0.03 * fs))))) * np.exp(-k / (0.1 * fs))
+            y[hit:] += 2.0 * level * (snare if rng.random() < 0.5 else 1.5 * kick)
+        return y, fs, t0
+
+
+def mix(split: str, when: str = "steady") -> Iterator[Mix]:
+    """吉他題目各配一個鋼琴片段。一半配低音（單音、八度、五度），一半配和弦；挑和吉他有共同音名的，泛音才會重疊。"""
+    parts = list(piano(split))
+    for g in guitar(split, when, per_file=3):
+        if g.t0 < 0.9:  # 前面不夠長，放不下先進來的鋼琴
+            continue
+        seed = zlib.crc32(f"mix {g.name}".encode())
+        rng = np.random.default_rng(seed)
+        pcs = {m % 12 for m in g.midi}
+        bass = rng.random() < 0.5
+        if bass:
+            pool = [q for q in parts if 33 <= min(q.midi) <= 47 and {m - min(q.midi) for m in q.midi} in ({0}, {0, 12}, {0, 7})]
+        else:
+            pool = [q for q in parts if 48 <= min(q.midi) <= 72 and len({m % 12 for m in q.midi}) >= 3]
+        overlap = [len({m % 12 for m in q.midi} & pcs) / len({m % 12 for m in q.midi}) for q in pool]
+        best = [q for q, o in zip(pool, overlap) if o == max(overlap)]
+        q = best[rng.integers(len(best))]
+        yield Mix(
+            f"{g.name} + {sorted(q.midi)}",
+            ("bass + guitar" if bass else "chord + guitar", f"{min(len(g.midi | q.midi), 8)} notes"),
+            g.path,
+            g.t0,
+            g.midi | q.midi,
+            piano_path=q.path,
+            piano_start=q.t0 - 0.5,
+            lead=float(rng.uniform(0.15, 0.8)),
+            piano_db=float(rng.uniform(-6.0, 6.0)),
+            drum_lead=float(rng.uniform(0.02, 0.8)) if rng.random() < 0.7 else None,
+            seed=seed,
+        )
+
+
+DATASETS = {"guitar": guitar, "piano": piano, "mix": mix}

@@ -27,7 +27,7 @@ from datasets import DATASETS  # noqa: E402
 from audio_pause.freeze import SineNoiseFreezer  # noqa: E402
 from audio_pause.notes import estimate_a4, find_notes, note_name, peaks_as_notes  # noqa: E402
 from audio_pause.pitch import pitch_freezer  # noqa: E402
-from audio_pause.verify import verified_notes  # noqa: E402
+from audio_pause.verify import Past, verified_notes  # noqa: E402
 
 
 def transcribe(x, fs, t0, transient="app"):
@@ -75,7 +75,7 @@ def main() -> None:
         s = transcribe(x, fs, t0, False if args.transient == "off" else args.transient)
         a4 = 440.0 if args.data == "synth" else estimate_a4(s.sine_freqs, s.sine_amps)  # 和 apps/transcribe.py 一樣先估調音
         est = {"peaks": set(peaks_as_notes(s.sine_freqs, s.sine_amps)), "grouped": {n.midi for n in find_notes(s.sine_freqs, s.sine_amps, **{"a4": a4, **kw})}}
-        est["verified"] = {n.midi for n in verified_notes(s.sine_freqs, s.sine_amps, a4=a4)}
+        est["verified"] = {n.midi for n in verified_notes(s.sine_freqs, s.sine_amps, a4=a4, past=Past(x, fs, t0))}
         truth_pc = {m % 12 for m in truth}
         for method, got in est.items():
             got_pc = {m % 12 for m in got}

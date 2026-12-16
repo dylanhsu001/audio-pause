@@ -3,7 +3,7 @@
 import numpy as np
 
 from audio_pause.notes import find_notes
-from audio_pause.verify import FEATURES, _model, candidates, predict, share_partials, verified_notes
+from audio_pause.verify import FEATURES, Past, _model, candidates, predict, share_partials, verified_notes
 
 
 def series(midi, n=12, level=1.0):
@@ -67,3 +67,20 @@ def test_partials_are_shared_not_duplicated():
 
 def test_empty_input():
     assert verified_notes(np.zeros(0), np.zeros(0)) == []
+
+
+def test_time_tells_a_held_note_from_a_new_harmonic():
+    fs, t0 = 44100, 1.5
+    t = np.arange(int(2.5 * fs)) / fs
+    on = (t >= 1.2) * (1.0 - np.exp(-np.maximum(t - 1.2, 0.0) / 0.005))
+    rng = np.random.default_rng(0)
+    f0 = 440.0 * 2.0 ** ((38 - 69) / 12.0)  # D2
+    part = {h: 0.1 * np.cos(2 * np.pi * h * f0 * t + rng.uniform(0, 6.28)) for h in range(1, 11)}
+    noise = 1e-4 * rng.standard_normal(len(t))
+    bright = on * sum(part.values()) + noise  # 一個很亮的 D2 在 1.2 秒開始
+    held = on * sum(v for h, v in part.items() if h not in (3, 6, 9)) + part[3] + part[6] + part[9] + noise  # A3 從頭就在
+    i = FEATURES.index("independent_db")
+    f, a = np.arange(1, 11) * f0, np.full(10, 0.1)  # 暫停那一刻兩者的頻譜相同
+    assert candidates(f, a, 440.0, Past(held, fs, t0))[57][i] > 25.0
+    assert candidates(f, a, 440.0, Past(bright, fs, t0))[57][i] < 6.0
+    assert 57 in {n.midi for n in verified_notes(f, a, 440.0, Past(held, fs, t0))}

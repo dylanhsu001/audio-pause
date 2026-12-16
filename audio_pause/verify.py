@@ -1,7 +1,7 @@
 """候選＋驗證：先寬鬆列出可能的音，再用幾個線索逐一判斷它是不是真的在響。
 
 find_notes 用「解釋了多少能量」決定一個音算不算數，小聲的音會被漏掉，放寬又會多報。
-這裡改成對每個候選算 13 個線索（見 FEATURES），交給一組小決策樹（gradient boosting）給機率。
+這裡改成對每個候選算幾個線索（見 FEATURES），交給一組小決策樹（gradient boosting）給機率。
 模型用 eval/train_verifier.py 在調參數組上訓練，存成 verifier.npz；這個檔只需要 numpy。
 """
 
@@ -13,9 +13,12 @@ from pathlib import Path
 import numpy as np
 
 from .notes import Note, estimate_a4, find_notes, midi_of
+from .pitch import clear_span
+from .sinusoidal import bh_window
+from .stft import frame_before
 
 MODEL = Path(__file__).with_name("verifier.npz")
-THRESHOLD = 0.45  # 交叉驗證選的；0.4–0.5 之間差別很小
+THRESHOLD = 0.5  # 交叉驗證：0.35–0.55 的平均 F1 幾乎一樣，取多報較少的
 MIDI_RANGE = range(28, 97)  # E1 到 C7
 TOL = 0.011  # 配泛音的容許誤差（相對頻率，約 19 cents），至少 1.5 Hz
 ABSENT_DB = -60.0
@@ -34,7 +37,36 @@ FEATURES = (
     "above_c5",
     "cents",  # 偏離半音幾 cents（絕對值）
     "harmonic_rank",  # 是較低音的第幾泛音，不是就是 0
+    "independent_db",  # 過去 1 秒裡，它在而那個較低的音還不在的證據（dB）；不是泛音就是 0
+    "past_db",  # 前 0.1–0.4 秒的平均音量，相對現在
 )
+
+
+class Past:
+    """暫停點之前 1 秒裡，各頻率的音量變化（dB，相對現在）。
+
+    泛音不會比基音早出現。所以一個音如果在「疑似它的低音」還沒響的時候就在了，它就是獨立的音。
+    只看一瞬間的頻譜分不出「很亮的 D2」和「D2 上面疊 D 大三和弦」，加上這個線索才分得出來。
+    """
+
+    WINDOW_S = 0.19
+    STEPS = np.arange(0.1, 1.01, 0.05)  # 往前多久（秒）
+
+    def __init__(self, x: np.ndarray, fs: int, t0: float):
+        n = int(self.WINDOW_S * fs)
+        lo, hi = clear_span(x, fs, t0)
+        now = min(hi, max(t0, lo + self.WINDOW_S))
+        ends = [now] + [now - s for s in self.STEPS if now - s > 0.0]
+        frames = np.stack([frame_before(x, int(e * fs), n) for e in ends]) * bh_window(n)
+        # 補零讓頻格比窗的主瓣窄很多，之後查最近的頻格就夠準
+        nfft = 2 ** int(np.ceil(np.log2(6 * n)))
+        self.mag = np.abs(np.fft.rfft(frames, nfft, axis=1)) + 1e-9
+        self.bin_hz = fs / nfft
+
+    def change(self, freq: float) -> np.ndarray:
+        """這個頻率在過去各時間點的音量減現在的音量（dB，限制在 -60 到 20）。"""
+        a = self.mag[:, min(int(round(freq / self.bin_hz)), self.mag.shape[1] - 1)]
+        return np.clip(20.0 * np.log10(a[1:] / a[0]), -60.0, 20.0)
 
 
 class _Spectrum:
@@ -53,7 +85,7 @@ class _Spectrum:
         return absent if k is None else max(absent, float(self.db[k]))
 
 
-def candidates(freqs: np.ndarray, amps: np.ndarray, a4: float) -> dict[int, list[float]]:
+def candidates(freqs: np.ndarray, amps: np.ndarray, a4: float, past: Past | None = None) -> dict[int, list[float]]:
     """回傳 {MIDI 音: 線索}。候選是基音在清單裡的半音，或基音不見但第 2–6 泛音至少有 3 個的半音。"""
     if len(freqs) < 2:
         return {}
@@ -69,16 +101,26 @@ def candidates(freqs: np.ndarray, amps: np.ndarray, a4: float) -> dict[int, list
         present = [s.at(h * f0) is not None for h in range(1, 7)]
         if (k is None and sum(present[1:]) < 3 and m not in greedy) or max(levels) < -45.0:
             continue
-        excess, rank = 30.0, 0
+        excess, rank, owners = 30.0, 0, []
         if k is not None:
             for low, n in greedy.items():
                 h = int(round(f0 / n.f0))
                 if low < m and 2 <= h <= 12 and abs(f0 / (h * n.f0) - 1.0) < 0.012:
                     e = s.db[k] - 0.5 * (s.level((h - 1) * n.f0, -50.0) + s.level((h + 1) * n.f0, -50.0))
+                    owners.append(n)
                     if rank == 0 or e < excess:
                         excess, rank = e, h
         half_odd = np.mean([s.level(r * f0) for r in (0.5, 1.5, 2.5)]) - levels[0]
         n = greedy.get(m)
+        independent, before = 0.0, 0.0
+        if past is not None:
+            own = [past.change(h * f0) for h in (1, 2) if present[h - 1]] or [past.change(f0)]
+            mine = np.minimum(np.mean(own, axis=0), 0.0)
+            before = float(np.mean(np.mean(own, axis=0)[:7])) if len(mine) else 0.0
+            here = mine > -12.0  # 那時候它已經在響
+            if owners and here.any():
+                # 每個可能的低音都要排除，所以取證據最弱的那個
+                independent = min(float(np.max((mine - np.minimum(past.change(o.f0), 0.0))[here])) for o in owners)
         out[m] = [
             levels[0],
             levels[1],
@@ -93,6 +135,8 @@ def candidates(freqs: np.ndarray, amps: np.ndarray, a4: float) -> dict[int, list
             max(0, m - 72),
             abs(1200.0 * np.log2(f0 / nominal)),
             rank,
+            float(np.clip(independent, 0.0, 40.0)),
+            float(np.clip(before, -40.0, 10.0)),
         ]
     return out
 
@@ -163,12 +207,14 @@ def share_partials(freqs: np.ndarray, amps: np.ndarray, midis: list[int], a4: fl
     return notes
 
 
-def verified_notes(freqs: np.ndarray, amps: np.ndarray, a4: float | None = None, threshold: float = THRESHOLD) -> list[Note]:
-    """這一刻有哪些音（由低到高）。a4 不給就自己估。"""
+def verified_notes(
+    freqs: np.ndarray, amps: np.ndarray, a4: float | None = None, past: Past | None = None, threshold: float = THRESHOLD
+) -> list[Note]:
+    """這一刻有哪些音（由低到高）。a4 不給就自己估；有原始聲音時請給 past，混音的歌靠它分辨泛音和獨立的音。"""
     if len(freqs) < 2:
         return []
     a4 = estimate_a4(freqs, amps) if a4 is None else a4
-    c = candidates(freqs, amps, a4)
+    c = candidates(freqs, amps, a4, past)
     if not c:
         return []
     midis = [m for m, p in zip(c, predict(np.array(list(c.values())))) if p >= threshold]
