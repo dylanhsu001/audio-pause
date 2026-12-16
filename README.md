@@ -64,8 +64,11 @@ python scripts/suggest_t0.py
 **評分**：用有標準答案的合成和弦算正確率，不需要音檔。
 
 ```
-python eval/eval_notes.py --transient ahead
+python eval/eval_notes.py
 ```
+
+也可以用有標註的錄音評分（`--data piano` 或 `--data guitar`）。資料集要自己下載，網址和放置位置寫在 `eval/datasets.py` 開頭。
+預設只跑調參數用的那一半；**`--split test` 是保留組，參數定案後才跑**。
 
 其他參數可以在指令後面加 `--help` 查看（`suggest_t0.py` 除外，它只接受資料夾路徑）。
 

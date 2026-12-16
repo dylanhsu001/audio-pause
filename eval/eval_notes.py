@@ -1,9 +1,11 @@
-"""用有標準答案的合成和弦評估「凍結後找到的音」。
+"""用有標準答案的和弦評估「凍結後找到的音」：合成的，或有標註的錄音（見 datasets.py）。
 
 比較兩種做法：每個正弦直接當成一個音（peaks）、泛音歸組後（grouped）。
 指標是音符層級的 precision / recall / F1（四捨五入到最近的 MIDI 音）。
+pc F1 只看音名、不分八度，用來分辨「完全找錯」和「八度錯」。
 
-用法：python eval/eval_notes.py [--show-errors]
+用法：python eval/eval_notes.py --transient ahead [--data guitar|piano] [--when attack] [--show-errors]
+錄音預設只跑 dev 組。--split test 是保留組，參數定案後才跑，不要看著它調參數。
 """
 
 from __future__ import annotations
@@ -18,13 +20,14 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "eval"))
 
 from chords import FS, test_set  # noqa: E402
+from datasets import DATASETS  # noqa: E402
 
 from audio_pause.freeze import SineNoiseFreezer  # noqa: E402
-from audio_pause.notes import find_notes, note_name, peaks_as_notes  # noqa: E402
+from audio_pause.notes import estimate_a4, find_notes, note_name, peaks_as_notes  # noqa: E402
 
 
-def transcribe(x, fs, t0, transient="split"):
-    """扒譜用的分析：微擾動關、雜訊關、停在暫態上時正弦仍取 t0。"""
+def transcribe(x, fs, t0, transient="ahead"):
+    """和 apps/transcribe.py 相同的分析：微擾動關、雜訊關、停在暫態上時往後取。"""
     return SineNoiseFreezer(x, fs, t0, transient=transient, drift_cents=0.0, am_db=0.0, noise_gain=0.0, seed=0).state
 
 
@@ -34,48 +37,64 @@ def prf(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
     return p, r, (2 * p * r / (p + r) if p + r else 0.0)
 
 
+def questions(data: str, split: str, when: str):
+    """逐題產生 (名稱, 類別們, 訊號, 取樣率, 暫停點, 標準答案)。"""
+    if data == "synth":
+        for item in test_set():
+            yield item.name, (item.category,), item.x, FS, item.t0, set(item.midi)
+        return
+    for q in DATASETS[data](split, when):
+        yield q.name, q.groups, *q.load(), set(q.midi)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--show-errors", action="store_true")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE", help="覆寫 find_notes 的參數，做消融比較用")
     ap.add_argument("--brief", action="store_true", help="只印一行：各類別的 F1 與整體結果")
-    ap.add_argument("--transient", default="split", choices=["split", "back", "off", "ahead"], help="停在暫態上時的分析方式")
+    ap.add_argument("--transient", default="ahead", choices=["split", "back", "off", "ahead"], help="停在暫態上時的分析方式")
+    ap.add_argument("--data", default="synth", choices=["synth", *DATASETS], help="synth 是合成和弦")
+    ap.add_argument("--split", default="dev", choices=["dev", "test"], help="只對錄音有效；test 是保留組")
+    ap.add_argument("--when", default="steady", choices=["steady", "attack"], help="只對錄音有效：暫停在和弦穩定時，或剛彈下去 0.05 秒")
     args = ap.parse_args()
     kw = {k: float(v) for k, v in (s.split("=") for s in args.set)}
 
-    counts = {m: defaultdict(lambda: [0, 0, 0, 0, 0]) for m in ("peaks", "grouped")}  # tp, fp, fn, 全對題數, 題數
+    # 每類累計：tp, fp, fn, 全對題數, 題數, 以及不分八度的 tp, fp, fn
+    counts = {m: defaultdict(lambda: [0] * 8) for m in ("peaks", "grouped")}
     errors = []
-    for item in test_set():
-        s = transcribe(item.x, FS, item.t0, False if args.transient == "off" else args.transient)
-        est = {"peaks": set(peaks_as_notes(s.sine_freqs, s.sine_amps)), "grouped": {n.midi for n in find_notes(s.sine_freqs, s.sine_amps, **kw)}}
-        truth = set(item.midi)
+    for name, groups, x, fs, t0, truth in questions(args.data, args.split, args.when):
+        s = transcribe(x, fs, t0, False if args.transient == "off" else args.transient)
+        a4 = 440.0 if args.data == "synth" else estimate_a4(s.sine_freqs, s.sine_amps)  # 和 apps/transcribe.py 一樣先估調音
+        est = {"peaks": set(peaks_as_notes(s.sine_freqs, s.sine_amps)), "grouped": {n.midi for n in find_notes(s.sine_freqs, s.sine_amps, **{"a4": a4, **kw})}}
+        truth_pc = {m % 12 for m in truth}
         for method, got in est.items():
-            for key in (item.category, "ALL"):
-                c = counts[method][key]
-                c[0] += len(got & truth)
-                c[1] += len(got - truth)
-                c[2] += len(truth - got)
-                c[3] += got == truth
-                c[4] += 1
+            got_pc = {m % 12 for m in got}
+            row = [len(got & truth), len(got - truth), len(truth - got), got == truth, 1]
+            row += [len(got_pc & truth_pc), len(got_pc - truth_pc), len(truth_pc - got_pc)]
+            for key in (*groups, "ALL"):
+                counts[method][key] = [a + b for a, b in zip(counts[method][key], row)]
         if est["grouped"] != truth:
             names = lambda ms: " ".join(note_name(m) for m in sorted(ms))  # noqa: E731
-            errors.append(f"  {item.name:<34} truth [{names(truth)}]  got [{names(est['grouped'])}]")
+            errors.append(f"  {name:<34} truth [{names(truth)}]  got [{names(est['grouped'])}]")
 
-    cats = [k for k in counts["grouped"] if k != "ALL"] + ["ALL"]
+    cats = [k for k in counts["grouped"] if k != "ALL"]
+    if args.data != "synth":
+        cats.sort()
+    cats.append("ALL")
     if args.brief:
         f1 = [prf(*counts["grouped"][k][:3])[2] for k in cats]
-        tp, fp, fn, exact, n = counts["grouped"]["ALL"]
+        tp, fp, fn, exact, n = counts["grouped"]["ALL"][:5]
         p, r, _ = prf(tp, fp, fn)
         print(f"{' '.join(args.set) or 'default':<52} F1 by category: {' '.join(f'{v:.2f}' for v in f1[:-1])} | ALL P {p:.2f} R {r:.2f} F1 {f1[-1]:.2f} exact {exact / n:.0%}")
         return
-    print(f"{'category':<28} {'n':>4} | {'peaks P':>8} {'R':>5} {'F1':>5} {'exact':>6} | {'grouped P':>9} {'R':>5} {'F1':>5} {'exact':>6}")
+    print(f"{'category':<28} {'n':>4} | {'peaks P':>8} {'R':>5} {'F1':>5} {'exact':>6} | {'grouped P':>9} {'R':>5} {'F1':>5} {'exact':>6} | pc F1")
     for k in cats:
         row = f"{k:<28} {counts['grouped'][k][4]:>4} |"
         for method, width in (("peaks", 8), ("grouped", 9)):
-            tp, fp, fn, exact, n = counts[method][k]
+            tp, fp, fn, exact, n = counts[method][k][:5]
             p, r, f = prf(tp, fp, fn)
             row += f" {p:>{width}.2f} {r:>5.2f} {f:>5.2f} {exact / n:>6.0%} |"
-        print(row.rstrip(" |"))
+        print(row + f" {prf(*counts['grouped'][k][5:])[2]:.2f}")
     if args.show_errors:
         print(f"\ngrouped: {len(errors)} items not exactly right")
         print("\n".join(errors))
