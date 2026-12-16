@@ -2,7 +2,16 @@
 
 ASAS 2026 期末專題（Topic 3）：音樂按下暫停時，讓那一刻的聲音延續下去。
 
-我們把它做成**扒譜助手**：停在一個和弦上，列出這一刻有哪些音，並且可以單獨聽其中一個音。
+專題分成三部分，共用同一套分析與合成：
+
+| 部分 | 目標 | 主要檔案 |
+|---|---|---|
+| 扒譜演算法 | 停在一個和弦上，列出這一刻有哪些音，可以單獨聽其中一個音。精準優先 | `audio_pause/notes.py`、`apps/transcribe.py`、`eval/` |
+| 舒適演算法 | 同樣把聲音延續下去，聽起來舒服優先 | 新檔，建議 `apps/comfort.py` |
+| 串流 | 即時播放，按下暫停就接上凍結的聲音 | 新檔，建議 `apps/stream.py` |
+
+**負責舒適和串流的同學請先看** [PROJECT_BRIEF.md](PROJECT_BRIEF.md) 第 0 節的「介面約定」和「串流需要知道的」。
+
 做法是 Sines + Noise（S+N）分解，另外實作隨機相位（Baseline A）和 phase vocoder（Baseline B）當比較基準。
 
 不做樂器分離，也不輸出完整樂譜。所有決定、進度和已知限制都在 [PROJECT_BRIEF.md](PROJECT_BRIEF.md)，第 0 節最新，和後面各節不一致時以第 0 節為準。
@@ -89,7 +98,7 @@ python eval/eval_notes.py --transient ahead
 
 約定：
 
-- 動手前在群組說一聲要改哪個檔，避免兩個人同時改同一個檔。
+- 盡量只改自己負責的檔案。`audio_pause/` 裡除了 `notes.py` 都是共用的，要改先在群組說一聲。
 - 出現 conflict 時先不要亂按，到群組問。
 - 不要上傳歌曲、別人的錄音，或含學號的報告。
 - 改變做法或參數時，把決定和理由記到 `PROJECT_BRIEF.md` 第 0 節。
