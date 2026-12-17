@@ -2,7 +2,8 @@
 
 只用調參數組（dev）；合成題不參加訓練，只拿來看。
 交叉驗證：吉他輪流留一位演奏者；鋼琴依和弦種類分三組，測試時的和弦種類完全沒訓練過，檢查它不是在背和弦。
-吉他、鋼琴、混音三種題目的總權重相同；混音的吉他部分照演奏者分組。需要 scikit-learn（裝 librosa 時會一起裝）。
+吉他、鋼琴、混音、完整編曲四種題目的總權重相同；混音的吉他部分照演奏者分組，完整編曲照曲目分組。
+標註裡「找到不算對也不算錯」的音不拿來訓練。需要 scikit-learn（裝 librosa 時會一起裝）。
 
 用法：python eval/train_verifier.py            訓練並覆寫 audio_pause/verifier.npz
 """
@@ -20,13 +21,14 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "eval"))
 
 from chords import FS, test_set  # noqa: E402
-from datasets import guitar, mix, piano  # noqa: E402
+from datasets import band, guitar, mix, piano  # noqa: E402
 
 from audio_pause.notes import estimate_a4, find_notes  # noqa: E402
 from audio_pause.pitch import pitch_freezer  # noqa: E402
 from audio_pause.verify import FEATURES, MODEL, Past, candidates, predict  # noqa: E402
 
-SETS = ("guitar steady", "guitar attack", "piano steady", "piano attack", "mix steady", "mix attack", "synth")
+SETS = ("guitar steady", "guitar attack", "piano steady", "piano attack", "mix steady", "mix attack", "band steady", "band attack", "band anywhere", "synth")
+KINDS = ("guitar", "piano", "mix", "band")
 
 
 def prepare(job) -> dict:
@@ -35,7 +37,9 @@ def prepare(job) -> dict:
     s = pitch_freezer(x, fs, t0).state
     a4 = 440.0 if name == "synth" else estimate_a4(s.sine_freqs, s.sine_amps)
     old = {n.midi for n in find_notes(s.sine_freqs, s.sine_amps, a4=a4)}
-    return {"set": name, "name": q.name, "truth": set(q.midi), "old": old, "cand": candidates(s.sine_freqs, s.sine_amps, a4, Past(x, fs, t0))}
+    skip = set(getattr(q, "optional", ()))
+    cand = {m: v for m, v in candidates(s.sine_freqs, s.sine_amps, a4, Past(x, fs, t0)).items() if m not in skip}
+    return {"set": name, "name": q.name, "truth": set(q.midi), "old": old - skip, "cand": cand}
 
 
 def assign_folds(rows: list[dict]) -> None:
@@ -43,6 +47,8 @@ def assign_folds(rows: list[dict]) -> None:
     for r in rows:
         if r["set"].startswith(("guitar", "mix")):
             r["fold"] = int(r["name"][:2])
+        elif r["set"].startswith("band"):
+            r["fold"] = int(r["name"][5:10]) // 2 % 3  # dev 都是偶數號
         elif r["set"] == "synth":
             r["fold"] = -1
         else:
@@ -54,11 +60,11 @@ def fit(rows: list[dict], drop: tuple[int, ...] = ()):
     """drop 是要拿掉的線索（消融用）：訓練時全部設成 0，樹就用不到它。"""
     from sklearn.ensemble import HistGradientBoostingClassifier
 
-    n = {k: sum(r["set"].startswith(k) for r in rows) for k in ("guitar", "piano", "mix")}
+    n = {k: sum(r["set"].startswith(k) for r in rows) for k in KINDS}
     X = [v for r in rows for v in r["cand"].values()]
     y = [m in r["truth"] for r in rows for m in r["cand"]]
     w = np.array([1.0 / n[r["set"].split()[0]] for r in rows for _ in r["cand"]])
-    model = HistGradientBoostingClassifier(max_iter=150, max_leaf_nodes=12, learning_rate=0.06, min_samples_leaf=60, early_stopping=False, random_state=0)
+    model = HistGradientBoostingClassifier(max_iter=300, max_leaf_nodes=20, learning_rate=0.06, min_samples_leaf=150, early_stopping=False, random_state=0)
     X = np.array(X, dtype=float)
     X[:, list(drop)] = 0.0
     return model.fit(X, y, sample_weight=w / w.mean())
@@ -96,7 +102,8 @@ def scores(rows: list[dict], pick) -> str:
 
 
 def main() -> None:
-    jobs = [(f"{d.__name__} {w}", q) for d in (guitar, piano, mix) for w in ("steady", "attack") for q in d("dev", w)]
+    jobs = [(f"{d.__name__} {w}", q) for d in (guitar, piano, mix, band) for w in ("steady", "attack") for q in d("dev", w)]
+    jobs += [("band anywhere", q) for q in band("dev", "anywhere")]
     jobs += [("synth", q) for q in test_set()]
     with Pool(6) as pool:
         rows = pool.map(prepare, jobs, chunksize=8)

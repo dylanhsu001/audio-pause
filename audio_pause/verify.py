@@ -18,7 +18,7 @@ from .sinusoidal import bh_window
 from .stft import frame_before
 
 MODEL = Path(__file__).with_name("verifier.npz")
-THRESHOLD = 0.5  # 交叉驗證：0.35–0.55 的平均 F1 幾乎一樣，取多報較少的
+THRESHOLD = 0.5  # 交叉驗證：0.4–0.5 的平均 F1 幾乎一樣，取多報較少的
 MIDI_RANGE = range(28, 97)  # E1 到 C7
 TOL = 0.011  # 配泛音的容許誤差（相對頻率，約 19 cents），至少 1.5 Hz
 ABSENT_DB = -60.0
@@ -39,6 +39,12 @@ FEATURES = (
     "harmonic_rank",  # 是較低音的第幾泛音，不是就是 0
     "independent_db",  # 過去 1 秒裡，它在而那個較低的音還不在的證據（dB）；不是泛音就是 0
     "past_db",  # 前 0.1–0.4 秒的平均音量，相對現在
+    "low12_greedy_db",  # 低八度、低十二度、低兩個八度的那個候選本身有多可信：它的 greedy_db 和 f0_db
+    "low12_f0_db",
+    "low19_greedy_db",
+    "low19_f0_db",
+    "low24_greedy_db",
+    "low24_f0_db",
 )
 
 
@@ -138,6 +144,10 @@ def candidates(freqs: np.ndarray, amps: np.ndarray, a4: float, past: Past | None
             float(np.clip(independent, 0.0, 40.0)),
             float(np.clip(before, -40.0, 10.0)),
         ]
+    own = {m: (v[FEATURES.index("greedy_db")], v[0]) for m, v in out.items()}
+    for m, v in out.items():
+        for d in (12, 19, 24):
+            v += own.get(m - d, (-50.0, -70.0))
     return out
 
 
