@@ -181,6 +181,7 @@ def fit_envelopes(power: np.ndarray, harm: np.ndarray, slope: float = 1.5, sprea
     harm[i, k] 是正弦 k 在音 i 裡的階數（0 是不屬於它）。第 i 個音的模型是振幅 ∝ 階數^(-p)，大小和 p 都要估；
     slope、spread 是 p 的先驗（偏離太多要付代價，泛音少的音才不會亂擬合）。輪流更新每個音，用格點搜尋。
     誤差取對數的絕對值，所以一兩個特別強或特別弱的泛音不會帶偏整條包絡；低階泛音的權重較大。
+    每個音都已經判定在響，所以它最低的那個泛音至少要分到觀察值 -10 dB 的功率，不會整個被別的音拿走。
     """
     on = harm > 0
     log_h, y = np.log(np.where(on, harm, 1)), np.log(power + 1e-20)
@@ -194,7 +195,9 @@ def fit_envelopes(power: np.ndarray, harm: np.ndarray, slope: float = 1.5, sprea
                 continue
             m = model()
             others = m[:, k].sum(axis=0) - m[i, k]
-            gains = np.arange(y[k].min() - 6.0, y[k].max() + 6.0, 0.3)
+            first = int(np.argmin(harm[i, k]))
+            least = y[k][first] + 2.0 * slope * log_h[i, k][first] - np.log(10.0)
+            gains = np.arange(max(y[k].min() - 6.0, least), y[k].max() + 6.0, 0.3)
             mine = np.exp(gains[None, :, None] - 2.0 * slopes[:, None, None] * log_h[i, k])
             cost = np.sum(np.abs(np.log(mine + others + 1e-20) - y[k]) / np.sqrt(harm[i, k]), axis=2)
             cost += ((slopes[:, None] - slope) / spread) ** 2
