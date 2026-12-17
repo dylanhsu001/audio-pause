@@ -58,11 +58,20 @@ def test_partials_are_shared_not_duplicated():
     notes = share_partials(f, a, [48, 55], 440.0)
     total = np.zeros(len(f))
     for n in notes:
-        total[n.partials] += n.share
+        total[n.partials] += n.share**2
     assert np.all(total <= 1.0 + 1e-9)
     both = int(np.argmin(np.abs(f - 3 * 130.81)))  # C3 的第 3 泛音 = G3 的第 2 泛音
     shares = [float(n.share[list(n.partials).index(both)]) for n in notes]
-    assert np.allclose(shares, [0.4, 0.6], atol=0.03)  # 一樣大聲的兩個音：1/3 對 1/2
+    assert 0.4 < shares[0] < shares[1]  # 一樣大聲的兩個音：第 3 泛音比第 2 泛音小，但都不該被對方整個拿走
+
+
+def test_a_bright_chord_is_not_given_to_the_bass():
+    """低音加上剛好落在它第 3–6 泛音的和弦：和弦音比低音的包絡高出很多，單獨聽時不該變小聲。"""
+    bass, chord = series(38, 14, 0.3), [series(m, 6, 1.0) for m in (57, 62, 66, 69)]
+    f, a = mix(bass, *chord)
+    for n in share_partials(f, a, [38, 57, 62, 66, 69], 440.0):
+        true = 0.5 * np.sum((bass if n.midi == 38 else chord[0])[1] ** 2)
+        assert abs(10 * np.log10(n.strength / true)) < 5.0
 
 
 def test_empty_input():

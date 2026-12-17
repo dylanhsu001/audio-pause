@@ -175,10 +175,38 @@ def predict(X: np.ndarray, model: dict[str, np.ndarray] | None = None) -> np.nda
     return 1.0 / (1.0 + np.exp(-score))
 
 
-def share_partials(freqs: np.ndarray, amps: np.ndarray, midis: list[int], a4: float) -> list[Note]:
-    """把正弦分給已經確定的音。幾個音共用一個正弦時，依各音「這一階泛音大概多大聲」的比例分。
+def fit_envelopes(power: np.ndarray, harm: np.ndarray, slope: float = 1.5, spread: float = 0.7, rounds: int = 6) -> np.ndarray:
+    """同時估每個音的泛音包絡，讓各音加起來最接近觀察到的功率。回傳每個音在每個正弦上該有的功率。
 
-    每個音的大小由只屬於它自己的泛音估計（振幅乘階數的中位數）；全都共用時取最小的，避免高估。
+    harm[i, k] 是正弦 k 在音 i 裡的階數（0 是不屬於它）。第 i 個音的模型是振幅 ∝ 階數^(-p)，大小和 p 都要估；
+    slope、spread 是 p 的先驗（偏離太多要付代價，泛音少的音才不會亂擬合）。輪流更新每個音，用格點搜尋。
+    誤差取對數的絕對值，所以一兩個特別強或特別弱的泛音不會帶偏整條包絡；低階泛音的權重較大。
+    """
+    on = harm > 0
+    log_h, y = np.log(np.where(on, harm, 1)), np.log(power + 1e-20)
+    p = np.full(len(harm), slope)
+    gain = np.array([np.min(y[k] + 2.0 * slope * lh[k]) if k.any() else -40.0 for k, lh in zip(on, log_h)])
+    model = lambda: np.where(on, np.exp(gain[:, None] - 2.0 * p[:, None] * log_h), 0.0)  # noqa: E731
+    slopes = np.arange(0.0, 3.01, 0.25)
+    for _ in range(rounds):
+        for i, k in enumerate(on):
+            if not k.any():
+                continue
+            m = model()
+            others = m[:, k].sum(axis=0) - m[i, k]
+            gains = np.arange(y[k].min() - 6.0, y[k].max() + 6.0, 0.3)
+            mine = np.exp(gains[None, :, None] - 2.0 * slopes[:, None, None] * log_h[i, k])
+            cost = np.sum(np.abs(np.log(mine + others + 1e-20) - y[k]) / np.sqrt(harm[i, k]), axis=2)
+            cost += ((slopes[:, None] - slope) / spread) ** 2
+            a, b = np.unravel_index(np.argmin(cost), cost.shape)
+            p[i], gain[i] = slopes[a], gains[b]
+    return model()
+
+
+def share_partials(freqs: np.ndarray, amps: np.ndarray, midis: list[int], a4: float) -> list[Note]:
+    """把正弦分給已經確定的音。幾個音共用一個正弦時，依各音的泛音包絡在那裡該有的功率，按比例分。
+
+    分的是功率：不同音的泛音相位互不相關，疊在一起時是功率相加。所以 share（振幅的倍率）的平方和是 1，不是 share 的和。
     """
     s = _Spectrum(freqs, amps)
     order = np.argsort(freqs)
@@ -198,22 +226,16 @@ def share_partials(freqs: np.ndarray, amps: np.ndarray, midis: list[int], a4: fl
                 got[k] = h
                 ratio = s.f[k] / h  # 跟著實際的泛音走，容許鋼琴那種越高越偏的情況
         claims.append((f0, got))
-    owners = np.zeros(len(s.f), dtype=int)
-    for _, got in claims:
-        owners[list(got)] += 1
-    want = np.zeros((len(midis), len(s.f)))
+    harm = np.zeros((len(midis), len(s.f)))
     for i, (_, got) in enumerate(claims):
-        own = [s.a[k] * h for k, h in got.items() if owners[k] == 1]
-        size = np.median(own) if own else min((s.a[k] * h for k, h in got.items()), default=0.0)
-        for k, h in got.items():
-            want[i, k] = size / h
-    share = want / np.maximum(want.sum(axis=0), 1e-30)
+        harm[i, list(got)] = list(got.values())
+    want = fit_envelopes(s.a**2, harm)
+    share = np.sqrt(want / np.maximum(want.sum(axis=0), 1e-30))
     notes = []
     for i, (m, (f0, got)) in enumerate(zip(midis, claims)):
         idx = np.array(list(got), dtype=int)
-        harm = np.array(list(got.values()), dtype=int)
         mine = s.a[idx] * share[i, idx]
-        notes.append(Note(f0, m, 100.0 * (float(midi_of(f0, a4)) - m), 0.5 * float(np.sum(mine**2)), order[idx], harm, share[i, idx]))
+        notes.append(Note(f0, m, 100.0 * (float(midi_of(f0, a4)) - m), 0.5 * float(np.sum(mine**2)), order[idx], harm[i, idx].astype(int), share[i, idx]))
     return notes
 
 

@@ -43,7 +43,7 @@ class Note:
     strength: float  # 分到這個音的功率（各泛音振幅平方和的一半）
     partials: np.ndarray  # 屬於這個音的正弦索引
     harmonics: np.ndarray  # 各是第幾泛音
-    share: np.ndarray  # 每個正弦的振幅有多少比例算這個音的（0–1）；泛音和別的音共用時小於 1
+    share: np.ndarray  # 每個正弦的振幅乘上多少算這個音的（0–1）；泛音和別的音共用時小於 1
 
     @property
     def name(self) -> str:
