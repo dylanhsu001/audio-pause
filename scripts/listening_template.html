@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audio Pause 聽測</title>
+<style>
+  :root { --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --soft:#eff6ff; --ok:#15803d; --bad:#b91c1c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 17px/1.65 system-ui, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif; color:var(--ink); background:#f9fafb; }
+  main { max-width: 680px; margin: 0 auto; padding: 20px 16px 80px; }
+  h1 { font-size: 24px; margin: 8px 0 4px; }
+  h2 { font-size: 20px; margin: 4px 0 12px; }
+  p { margin: 10px 0; }
+  .muted { color: var(--muted); font-size: 15px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; margin:14px 0; }
+  .bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin: 6px 0 18px; }
+  .bar > div { height:100%; background:var(--accent); width:0; transition: width .2s; }
+  button { font: inherit; border-radius:10px; border:1px solid var(--line); background:#fff; color:var(--ink); padding:10px 16px; cursor:pointer; min-height:46px; }
+  button:disabled { opacity:.4; cursor:default; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button.play { min-width:110px; }
+  button.play.on { background:var(--soft); border-color:var(--accent); color:var(--accent); }
+  button.pick.sel { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .scale { display:grid; grid-template-columns: repeat(5, 1fr); gap:6px; margin-top:4px; }
+  .scale button { padding:6px 0; min-height:42px; }
+  .ends { display:flex; justify-content:space-between; font-size:13px; color:var(--muted); }
+  label.q { display:block; margin-top:12px; font-size:15px; font-weight:600; }
+  input[type=text], select, textarea { font: inherit; width:100%; padding:10px; border:1px solid var(--line); border-radius:10px; background:#fff; color:var(--ink); }
+  textarea { height:120px; font-size:12px; font-family: ui-monospace, Consolas, monospace; }
+  .big { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:14px; }
+  .big button { min-height:64px; font-size:19px; font-weight:600; }
+  .note { background:var(--soft); border-radius:10px; padding:10px 12px; font-size:15px; }
+  .right { color:var(--ok); font-weight:600; } .wrong { color:var(--bad); font-weight:600; }
+  .next { margin-top:18px; display:flex; justify-content:flex-end; }
+  footer { margin-top:40px; font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <div class="muted">Audio Pause 聽測・題本 <span id="form"></span></div>
+  <div class="bar"><div id="bar"></div></div>
+  <div id="view"></div>
+  <footer>
+    素材：GuitarSet（Xi et al., ISMIR 2018）與 BabySlakh（Manilow et al., WASPAA 2019），皆為 CC BY 4.0，經過剪輯與處理。
+  </footer>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const KEY = "audio-pause-listening-v1-" + (DATA ? DATA.form : "");
+const view = document.getElementById("view");
+let S = null;      // 作答狀態，每一步都存進 localStorage
+let player = null; // 目前在播的 Audio
+let playBtn = null;
+
+function rng(seed) {  // mulberry32
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function shuffled(list, r) { const a = list.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) { if (k === "class") n.className = v; else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else if (v !== false && v != null) n.setAttribute(k, v); }
+  for (const k of kids.flat()) if (k != null) n.append(k);
+  return n;
+}
+function stopAudio() { if (player) { player.pause(); player = null; } if (playBtn) { playBtn.classList.remove("on"); playBtn.textContent = playBtn.dataset.label; playBtn = null; } }
+function play(sid, btn, onEnd) {
+  const same = playBtn === btn;
+  stopAudio();
+  if (same) return;
+  player = new Audio("data:audio/mpeg;base64," + DATA.audio[sid]);
+  playBtn = btn; btn.classList.add("on"); btn.textContent = "■ 停止";
+  const mine = player;
+  player.addEventListener("ended", () => { if (player === mine) { stopAudio(); onEnd && onEnd(); } });
+  player.play().catch(() => stopAudio());
+}
+function playButton(sid, label, onEnd) {
+  const b = el("button", { class: "play", "data-label": label }, label);
+  b.addEventListener("click", () => play(sid, b, onEnd));
+  return b;
+}
+function nextButton(text, ready, go) {
+  const b = el("button", { class: "primary", onclick: () => { stopAudio(); go(); } }, text);
+  b.disabled = !ready();
+  return b;
+}
+function steps() { return 3 + DATA.quality.length + 1 + DATA.practice.length + DATA.probe.length; }
+function show(node, done) {
+  stopAudio();
+  view.replaceChildren(node);
+  document.getElementById("bar").style.width = (100 * done / steps()) + "%";
+  window.scrollTo(0, 0);
+}
+
+function start() {
+  document.getElementById("form").textContent = DATA.form;
+  try { S = JSON.parse(localStorage.getItem(KEY)); } catch (e) { S = null; }
+  if (!S || S.finished) {
+    const seed = Math.floor(Math.random() * 2 ** 31);
+    const r = rng(seed);
+    S = { v: 1, form: DATA.form, pid: seed.toString(16).padStart(8, "0"), step: 0, who: {},
+          qOrder: shuffled(DATA.quality.map((_, i) => i), r), qStim: DATA.quality.map(c => shuffled(c.stimuli, r)),
+          pOrder: shuffled(DATA.probe, r), quality: {}, practice: [], probe: [] };
+  }
+  route();
+}
+function go(step) { S.step = step; save(); route(); }
+function route() {
+  const nq = DATA.quality.length, np = DATA.practice.length, s = S.step;
+  if (s === 0) return intro();
+  if (s === 1) return volume();
+  if (s === 2) return partAIntro();
+  if (s < 3 + nq) return qualityPage(s - 3);
+  if (s === 3 + nq) return partBIntro();
+  if (s < 4 + nq + np) return probeTrial(s - 4 - nq, true);
+  if (s < 4 + nq + np + DATA.probe.length) return probeTrial(s - 4 - nq - np, false);
+  return finish();
+}
+
+function intro() {
+  const name = el("input", { type: "text", placeholder: "暱稱或代號就好，不用真名", value: S.who.name || "" });
+  const device = el("select", {}, ...["耳機", "電腦或外接喇叭", "手機喇叭（不建議）"].map(t => el("option", {}, t)));
+  const music = el("select", {}, ...["沒學過樂器", "學過，不到 3 年", "學過，3 年以上"].map(t => el("option", {}, t)));
+  show(el("div", {},
+    el("h1", {}, "音樂暫停時，聲音可以停在那一刻嗎？"),
+    el("p", {}, "影片按暫停時畫面會停在那一格，音樂按暫停卻只會沒聲音。我們的期末專題在做「讓聲音也停在那一刻」，想請你幫忙聽聽看效果。"),
+    el("div", { class: "card" },
+      el("p", {}, "全程約 10 分鐘，分成兩部分。沒有標準的好壞，照你聽到的感覺回答就可以。"),
+      el("p", {}, el("b", {}, "請戴耳機"), "，並在安靜的地方做。沒有耳機的話請用電腦喇叭；手機喇叭聽不到低音，請盡量不要用。"),
+      el("p", {}, "做到一半關掉網頁也沒關係，重新打開會從中斷的地方繼續。")),
+    el("label", { class: "q" }, "怎麼稱呼你"), name,
+    el("label", { class: "q" }, "你現在用什麼聽"), device,
+    el("label", { class: "q" }, "有沒有學過樂器或樂理"), music,
+    el("div", { class: "next" }, el("button", { class: "primary", onclick: () => {
+      S.who = { name: name.value.trim(), device: device.value, music: music.value }; S.started = new Date().toISOString(); go(1); } }, "開始"))
+  ), 0);
+}
+function volume() {
+  const next = nextButton("音量可以了", () => false, () => go(2));
+  show(el("div", {},
+    el("h2", {}, "先調音量"),
+    el("p", {}, "按下面的按鈕播一段聲音，把音量調到聽得清楚又不刺耳。之後請不要再動音量。"),
+    el("div", { class: "card row" }, playButton(DATA.volume, "▶ 播放", () => { next.disabled = false; })),
+    el("div", { class: "next" }, next)), 1);
+}
+function partAIntro() {
+  show(el("div", {},
+    el("h2", {}, "第一部分：哪一種停法比較好"),
+    el("p", {}, "每一頁是同一段音樂。音樂播大約 2 秒後「停住」，停住的那一刻聲音會持續幾秒。"),
+    el("p", {}, "同一段音樂有幾個版本，停住之後的聲音是用不同方法做的。每個版本請回答兩件事："),
+    el("div", { class: "card" },
+      el("p", {}, el("b", {}, "像不像"), "：停住之後的聲音，像不像音樂停下來那一刻的聲音？（樂器、音高、音色有沒有變）"),
+      el("p", {}, el("b", {}, "舒不舒服"), "：不管像不像，這個持續的聲音聽起來舒服嗎？")),
+    el("p", { class: "muted" }, "每頁最上面有「一般的暫停」可以對照，那個版本到了暫停點就直接沒聲音。每個版本都要聽完一次才能評分，可以重複聽。有些版本之間差別很小，覺得一樣就給一樣的分數。"),
+    el("div", { class: "next" }, el("button", { class: "primary", onclick: () => go(3) }, "開始第一部分"))), 2);
+}
+function qualityPage(k) {
+  const clip = DATA.quality[S.qOrder[k]], order = S.qStim[S.qOrder[k]];
+  const ans = S.quality[clip.clip] = S.quality[clip.clip] || {};
+  const ready = () => order.every(sid => ans[sid] && ans[sid].heard && ans[sid].like && ans[sid].comfort);
+  const next = nextButton(k + 1 < DATA.quality.length ? "下一段" : "完成第一部分", ready, () => go(S.step + 1));
+  const cards = order.map((sid, i) => {
+    const a = ans[sid] = ans[sid] || { plays: 0 };
+    const scales = [["like", "像不像停住那一刻的聲音", "完全不像", "非常像"], ["comfort", "聽起來舒不舒服", "很不舒服", "很舒服"]].map(([key, text, lo, hi]) => {
+      const btns = [1, 2, 3, 4, 5].map(v => el("button", { class: "pick" + (a[key] === v ? " sel" : "") }, String(v)));
+      btns.forEach((b, j) => { b.disabled = !a.heard; b.addEventListener("click", () => { a[key] = j + 1; btns.forEach(x => x.classList.remove("sel")); b.classList.add("sel"); save(); next.disabled = !ready(); }); });
+      return { btns, node: el("div", {}, el("label", { class: "q" }, text), el("div", { class: "scale" }, btns), el("div", { class: "ends" }, el("span", {}, "1 " + lo), el("span", {}, "5 " + hi))) };
+    });
+    const pb = playButton(sid, "▶ 版本 " + (i + 1), () => { a.heard = true; scales.forEach(s => s.btns.forEach(b => b.disabled = false)); save(); });
+    pb.addEventListener("click", () => { a.plays++; });
+    return el("div", { class: "card" }, el("div", { class: "row" }, pb), scales.map(s => s.node));
+  });
+  show(el("div", {},
+    el("h2", {}, `第一部分　第 ${k + 1} / ${DATA.quality.length} 段`),
+    el("div", { class: "card row" }, playButton(clip.reference, "▶ 一般的暫停"), el("span", { class: "muted" }, "對照用，不用評分")),
+    cards,
+    el("div", { class: "next" }, next)), 3 + k);
+}
+function partBIntro() {
+  show(el("div", {},
+    el("h2", {}, "第二部分：這個音有沒有在裡面"),
+    el("p", {}, "每一題會聽到：一小段音樂 → 音樂停住 → 最後「咚」一聲單音。"),
+    el("p", {}, "請回答：最後那個單音，", el("b", {}, "有沒有在音樂停住那一刻的聲音裡"), "？"),
+    el("div", { class: "card" },
+      el("p", {}, "有的題目音樂停住後是一片安靜，有的題目停住那一刻的聲音會持續幾秒。兩種的問題都一樣。"),
+      el("p", {}, "不需要懂樂理，憑感覺判斷那個音「有沒有出現」就好。高低八度的同一個音也算有。"),
+      el("p", {}, "每題最多聽兩次。")),
+    el("p", { class: "muted" }, "先做 " + DATA.practice.length + " 題練習，練習題會告訴你答案。"),
+    el("div", { class: "next" }, el("button", { class: "primary", onclick: () => go(S.step + 1) }, "開始練習"))), 3 + DATA.quality.length);
+}
+function probeTrial(k, practice) {
+  const sid = practice ? DATA.practice[k].sid : S.pOrder[k];
+  const total = practice ? DATA.practice.length : DATA.probe.length;
+  let plays = 0, shown = Date.now(), heardAt = null;
+  const yes = el("button", {}, "有"), no = el("button", {}, "沒有");
+  yes.disabled = no.disabled = true;
+  const info = el("p", { class: "muted" }, "聽完才能回答。");
+  const pb = playButton(sid, "▶ 播放", () => { yes.disabled = no.disabled = false; heardAt = heardAt || Date.now(); info.textContent = plays < 2 ? "可以再聽一次，或直接回答。" : "請回答。"; if (plays >= 2) pb.disabled = true; });
+  pb.addEventListener("click", () => { if (player) plays++; else if (plays >= 2) { pb.disabled = true; yes.disabled = no.disabled = false; info.textContent = "請回答。"; } });
+  const feedback = el("div", {});
+  const answer = (v) => {
+    stopAudio(); yes.disabled = no.disabled = pb.disabled = true;
+    const rec = { sid, ans: v, plays, ms: Date.now() - (heardAt || shown) };
+    if (practice) {
+      const truth = DATA.practice[k].present;
+      S.practice.push(rec);
+      feedback.replaceChildren(el("p", { class: v === truth ? "right" : "wrong" }, (v === truth ? "答對了。" : "這題的答案是「" + (truth ? "有" : "沒有") + "」。") + DATA.practice[k].why),
+        el("div", { class: "next" }, el("button", { class: "primary", onclick: () => go(S.step + 1) }, k + 1 < total ? "下一題練習" : "開始正式題目")));
+      save();
+    } else { S.probe.push(rec); go(S.step + 1); }
+  };
+  yes.addEventListener("click", () => answer(1)); no.addEventListener("click", () => answer(0));
+  show(el("div", {},
+    el("h2", {}, (practice ? "練習　第 " : "第二部分　第 ") + (k + 1) + " / " + total + " 題"),
+    el("div", { class: "card" }, el("div", { class: "row" }, pb), info,
+      el("label", { class: "q" }, "最後那個單音，有沒有在音樂停住那一刻的聲音裡？"),
+      el("div", { class: "big" }, yes, no)),
+    feedback), 4 + DATA.quality.length + (practice ? k : DATA.practice.length + k));
+}
+function finish() {
+  if (!S.finished) { S.finished = new Date().toISOString(); S.ua = navigator.userAgent; save(); }
+  const out = { v: S.v, form: S.form, pid: S.pid, who: S.who, started: S.started, finished: S.finished, ua: S.ua,
+                quality: S.quality, practice: S.practice, probe: S.probe };
+  const text = "AUDIOPAUSE:" + btoa(unescape(encodeURIComponent(JSON.stringify(out))));
+  const box = el("textarea", { readonly: "" }); box.value = text;
+  const said = el("span", { class: "muted" });
+  const copy = el("button", { class: "primary", onclick: async () => {
+    try { await navigator.clipboard.writeText(text); } catch (e) { box.select(); document.execCommand("copy"); }
+    said.textContent = "已複製，貼到訊息裡傳回來就可以了。"; } }, "複製結果");
+  const file = el("button", { onclick: () => {
+    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/plain" })), download: `audio-pause-${S.form}-${S.pid}.txt` }); document.body.append(a); a.click(); a.remove(); } }, "下載結果檔");
+  show(el("div", {},
+    el("h2", {}, "完成了，謝謝你"),
+    el("p", {}, "最後一步：請把下面的結果傳回給找你做聽測的人。按「複製結果」後貼到訊息裡，或下載結果檔再傳。"),
+    el("div", { class: "card" }, box, el("div", { class: "row", style: "margin-top:10px" }, copy, file), said),
+    el("p", { class: "muted" }, "結果裡只有你填的稱呼、聽的設備和每一題的回答。")), steps());
+}
+if (DATA) start(); else view.textContent = "這是範本檔，請用 scripts/make_listening_test.py 產生聽測頁面。";
+</script>
+</body>
+</html>
