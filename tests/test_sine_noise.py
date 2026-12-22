@@ -6,7 +6,7 @@ from scipy.signal import hilbert
 
 from audio_pause.freeze import SineNoiseFreezer, analyze
 from audio_pause.player import render_pause_demo
-from audio_pause.sinusoidal import oscillator_bank
+from audio_pause.sinusoidal import merge_close, oscillator_bank
 
 FS = 44100
 T0 = 2.0
@@ -97,3 +97,30 @@ def test_streaming_is_seamless():
 def test_silence_stays_silent():
     y = SineNoiseFreezer(np.zeros(FS), FS, 0.5, seed=0).render(FS)
     assert np.max(np.abs(y)) < 1e-9
+
+
+def test_merge_close_keeps_power_and_leaves_other_notes_alone():
+    # 440 和 466.2 Hz 差一個半音，是兩個不同的音；2232 和 2262.7 Hz 只差 24 音分
+    f, a, ph = merge_close([440.0, 2232.0, 2262.7, 466.2], [0.3, 0.1, 0.13, 0.2], [0.0, 1.0, 2.0, 3.0], 40.0)
+    assert len(f) == 3 and np.allclose(f[[0, 2]], [440.0, 466.2]) and np.allclose(a[[0, 2]], [0.3, 0.2])
+    assert 2247.0 < f[1] < 2262.7 and a[1] == pytest.approx(np.hypot(0.1, 0.13)) and ph[1] == 2.0  # 偏向較強的那個，相位也用它的
+    assert np.sum(a**2) == pytest.approx(0.3**2 + 0.1**2 + 0.13**2 + 0.2**2)
+    same = merge_close([440.0, 2232.0, 2262.7], [0.3, 0.1, 0.13], [0.0, 1.0, 2.0], 0.0)
+    assert np.allclose(same[0], [440.0, 2232.0, 2262.7]) and np.allclose(same[1], [0.3, 0.1, 0.13])
+
+
+def test_merging_close_partials_removes_the_steady_beat():
+    t = np.arange(4 * FS) / FS
+    x = 0.2 * np.sin(2 * np.pi * 4000 * t) + 0.2 * np.sin(2 * np.pi * 4080 * t + 1.0)  # 差 34 音分，每秒干涉 80 次
+    still = dict(drift_cents=0.0, am_db=0.0, noise_gain=0.0, transient=False, seed=0)
+    ripple = {}
+    for cents in (0.0, 40.0):
+        fz = SineNoiseFreezer(x, FS, T0, merge_cents=cents, **still)
+        env = np.abs(hilbert(fz.render(FS)))[2000:-2000]
+        ripple[cents] = env.std() / env.mean()
+        if cents:
+            assert len(fz.state.sine_freqs) == 1 and abs(fz.state.sine_freqs[0] - np.sqrt(4000 * 4080)) < 2.0
+            assert fz.state.sine_amps[0] == pytest.approx(0.2 * np.sqrt(2), rel=0.05)
+        else:
+            assert len(fz.state.sine_freqs) == 2  # 預設不合併，和以前一樣
+    assert ripple[0.0] > 0.3 and ripple[40.0] < 0.02

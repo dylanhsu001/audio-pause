@@ -183,6 +183,31 @@ def analyze_sines(
     return f, a, np.mod(phase, 2.0 * np.pi), spectra, w
 
 
+def merge_close(freqs, amps, phases, cents: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """把頻率差不到 cents 音分的正弦併成一個：能量相加，頻率取能量加權平均（對數軸），相位用最強那個的。
+
+    兩個靠得很近的正弦凍住之後會以固定的速度互相干涉，聽起來像跳針（2026-12-21 聽測：Vivaldi 那段
+    2232 Hz 和 2263 Hz 兩個強正弦每秒干涉 31 次）。原曲裡它們通常是同一個泛音在顫音的不同時刻，或合奏裡略有出入的音高。
+    由強到弱處理：每個正弦吸收附近還沒被併走的較弱正弦。cents <= 0 時原樣回傳。
+    """
+    f, a, ph = (np.array(v, dtype=float) for v in (freqs, amps, phases))
+    if cents <= 0 or len(f) < 2:
+        return f, a, ph
+    alive = np.ones(len(f), dtype=bool)
+    for i in np.argsort(-a, kind="stable"):
+        if not alive[i]:
+            continue
+        near = alive & (np.abs(1200.0 * np.log2(f / f[i])) < cents)
+        near[i] = False
+        if near.any():
+            group = np.append(np.flatnonzero(near), i)
+            power = a[group] ** 2
+            f[i] = float(np.exp(np.sum(power * np.log(f[group])) / power.sum()))
+            a[i] = float(np.sqrt(power.sum()))
+            alive[near] = False
+    return f[alive], a[alive], ph[alive]
+
+
 @dataclass
 class Lfo:
     """幾個隨機頻率、隨機相位的慢速正弦相加，當成平滑的隨機調變訊號（標準差 1）。

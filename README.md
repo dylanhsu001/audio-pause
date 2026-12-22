@@ -96,6 +96,7 @@ python eval/analyze_listening.py
 ```
 
    會印出各方法的平均分數、兩個條件的正確率和檢定結果，並存一張圖 `outputs/listening/listening_results.png`。
+   每個人只做一份題本。同一個人兩份都做了的話，只算先做的那份（第二份的題目都聽過了）；加 `--all-runs` 可以兩份都算。
 
 注意：
 - `outputs/listening/key.json` 記錄每個匿名代號是哪個方法、哪個條件，**不要給受試者**；重新產生網頁後代號不變。

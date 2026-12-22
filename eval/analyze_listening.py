@@ -3,6 +3,7 @@
 把每個人傳回來的結果（以 AUDIOPAUSE: 開頭的一長串字）各存成一個 .txt，放進 outputs/listening/results/，然後執行：
     python eval/analyze_listening.py
 一個檔裡有好幾個人的結果、前後夾著其他文字都可以；同一個人交兩次只算最後一次。
+同一個人把 A、B 兩份題本都做了的話，只算先做的那份（第二份的題目都聽過了）；加 --all-runs 可以兩份都算。
 
 印出：
 - 第一部分：各方法「像不像」「舒不舒服」的平均分數。先算每個人在各片段的平均，再算人與人之間的平均和 95% 信賴區間。
@@ -44,6 +45,23 @@ def read_results(folder: Path) -> list[dict]:
             if r["pid"] not in people or r.get("finished", "") >= people[r["pid"]].get("finished", ""):
                 people[r["pid"]] = r
     return list(people.values())
+
+
+def first_runs(people: list[dict]) -> tuple[list[dict], list[dict]]:
+    """同一個人做了不只一份題本時，只留最早開始的那份。回傳 (留下的, 排除的)。
+
+    兩份題本是同樣的題目、條件對調。做第二份時每一題都已經聽過另一個版本，所以不能當成另一位受試者。
+    用「暱稱加瀏覽器」判斷是不是同一個人；沒填暱稱的一律當成不同的人。
+    """
+    kept, dropped = {}, []
+    for r in sorted(people, key=lambda r: r.get("started", "")):
+        name = (r.get("who", {}).get("name") or "").strip()
+        person = (name, r.get("ua", "")) if name else r["pid"]
+        if person in kept:
+            dropped.append(r)
+        else:
+            kept[person] = r
+    return list(kept.values()), dropped
 
 
 def mean_ci(values) -> tuple[float, float]:
@@ -194,12 +212,17 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--results", type=Path, default=ROOT / "outputs" / "listening" / "results")
     ap.add_argument("--key", type=Path, default=ROOT / "outputs" / "listening" / "key.json")
+    ap.add_argument("--all-runs", action="store_true", help="同一個人做了兩份題本時兩份都算（預設只算先做的那份）")
     args = ap.parse_args()
     key = json.loads(args.key.read_text(encoding="utf-8"))
     people = read_results(args.results)
     if not people:
         print(f"{args.results} 裡沒有找到結果。把每個人傳回來的那串字各存成一個 .txt 放進去。")
         return
+    if not args.all_runs:
+        people, dropped = first_runs(people)
+        for r in dropped:
+            print(f"[note] {r['who'].get('name')} 做了不只一份題本，只算先做的那份（排除 {r['form']} 卷 {r['pid']}）")
     print(report(people, key))
     out = args.results.parent / "listening_results.png"
     figure(people, key, out)

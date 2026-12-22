@@ -99,6 +99,15 @@ def test_results_are_read_and_duplicates_dropped(tmp_path):
     assert len(A.read_results(tmp_path)) == 6
 
 
+def test_a_second_form_by_the_same_person_is_set_aside():
+    run = lambda name, form, started, ua="Chrome": {"pid": form + started, "form": form, "who": {"name": name}, "started": started, "ua": ua}
+    people = [run("L", "B", "2026-12-20T15:31"), run("L", "A", "2026-12-20T15:13"), run("M", "B", "2026-12-20T16:00"), run("", "A", "1"), run("", "B", "2")]
+    kept, dropped = A.first_runs(people)
+    assert [(r["who"]["name"], r["form"]) for r in dropped] == [("L", "B")]
+    assert sorted((r["who"]["name"], r["form"]) for r in kept) == [("", "A"), ("", "B"), ("L", "A"), ("M", "B")]
+    assert len(A.first_runs([run("L", "A", "1"), run("L", "B", "2", ua="Firefox")])[0]) == 2  # 同名但不同電腦，當成兩個人
+
+
 def test_probe_and_quality_tables(tmp_path):
     key = fake_study(tmp_path)
     people = A.read_results(tmp_path)

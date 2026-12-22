@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .noise import envelope_on_grid, noise_psd
-from .sinusoidal import Lfo, analyze_sines, render_sines
+from .sinusoidal import Lfo, analyze_sines, merge_close, render_sines
 from .stft import OverlapAdder, frame_before, hann
 from .transient import SteadyPoint, steady_point
 
@@ -260,6 +260,7 @@ class SineNoiseFreezer(_FrameFreezer):
         n_frames: int = 6,
         focus_hz: tuple[float, float] | None = None,
         focus_slope_db: float = 12.0,
+        merge_cents: float = 0.0,
         seed=None,
         **sine_params,
     ):
@@ -283,6 +284,10 @@ class SineNoiseFreezer(_FrameFreezer):
             now.noise_env = self.state.noise_env
             self.state = now
             n_a = int(round(t_end * fs))
+        # merge_cents > 0：把頻率差不到這麼多音分的正弦併成一個，避免它們凍住後一直互相干涉（聽起來像跳針）。
+        # 預設關閉；試聽時用 40（不到半音的一半，不會把兩個不同的音併掉）。
+        s = self.state
+        s.sine_freqs, s.sine_amps, s.sine_phases = merge_close(s.sine_freqs, s.sine_amps, s.sine_phases, merge_cents)
         # 分析點比 t0 早時，把相位外推到 t0，進入凍結時仍接得上
         lead = (int(round(t0 * fs)) - n_a) / fs
         self.state.sine_phases = np.mod(self.state.sine_phases + 2.0 * np.pi * self.state.sine_freqs * lead, 2.0 * np.pi)
